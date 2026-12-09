@@ -9,7 +9,9 @@ import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { base45Decode, base45Encode } from '../web/assets/js/util/base45.js';
+import { KDF_IDS } from '../web/assets/js/protocol/frame.js';
 import { createCameraStream, createCanvas, StandInEvent } from './helpers/stand-ins.js';
+import { manualFrames } from './helpers/manual-sender.js';
 import {
   asksBeforeLeaving,
   blur,
@@ -73,7 +75,8 @@ test('a message read through the camera arrives masked, and copies exactly', asy
   const exposed = () => document.documentElement.textContent + [...document.querySelectorAll('textarea')].map((area) => area.value).join('');
 
   const stream = await startCamera(device, sent);
-  assert.equal(app.receivePassphrase, sent.passphrase, 'the passphrase is in use once it is confirmed');
+  // The page keeps the passphrase in its canonical form: no dashes, upper case.
+  assert.equal(app.receivePassphrase, sent.passphrase.replaceAll('-', ''), 'the passphrase is in use once it is confirmed');
   assert.ok(textIn(document.querySelector('#main .passfield .field-issue')).includes('口令已确认'));
   assert.ok([...document.querySelectorAll('#main .field__hint')].some((hint) => textIn(hint).startsWith('识别引擎：')), 'the decoding engine is named');
   assert.equal(document.querySelector('#main video').autoplay, true);
@@ -145,6 +148,56 @@ test('a message read through the camera arrives masked, and copies exactly', asy
   assert.equal(document.querySelector('#main input[type=password]').value, '', 'the passphrase is not carried back');
 });
 
+test('the passphrase goes in without its dashes, in lower case, with spaces instead', async (t) => {
+  const sent = await sendFrom((device) => sendText(device, MESSAGE));
+
+  const device = openDevice();
+  t.after(() => device.environment.dispose());
+  const { app, document } = device;
+  const groups = sent.passphrase.split('-');
+  await startCamera(device, { passphrase: groups.join(' ').toLowerCase(), frames: sent.frames });
+  assert.equal(app.receivePassphrase, groups.join(''), 'one passphrase, however it was typed');
+  assert.ok(textIn(document.querySelector('#main .passfield .field-issue')).includes('口令已确认'));
+  assert.ok([...document.querySelectorAll('#main .field__hint')].some((hint) => textIn(hint).includes('不区分大小写')), 'the page says it may be typed either way');
+
+  const card = await receivedItem(document);
+  stopCamera(document);
+  assert.ok(squeezed(card.querySelector('.item__title')).includes('文本消息'));
+  assert.deepEqual(app.staging.list()[0].bytes, encode(MESSAGE));
+});
+
+test('a passphrase made of symbols only is not a passphrase', async (t) => {
+  const sent = await sendFrom((device) => sendText(device, MESSAGE));
+
+  const device = openDevice();
+  t.after(() => device.environment.dispose());
+  const { app, document } = device;
+  openReceive(device);
+  const issue = document.querySelector('#main .passfield .field-issue');
+  // Confirmed with symbols only: nothing is adopted, and the page says why.
+  confirmPassphrase(document, ' -- .. ');
+  assert.equal(app.receivePassphrase, null);
+  assert.ok(textIn(issue).includes('至少要有一个字母或数字'), squeezed(issue));
+  assert.ok(!textIn(issue).includes('口令已确认'));
+
+  // So the codes arrive as encrypted ones that wait for a passphrase, and
+  // nothing can be tried against them, let alone rejected.
+  await scanCodes(device, sent.frames);
+  await waitFor(() => app.receiver.snapshot().length === 1, 'the codes to be noticed');
+  assert.equal(app.receiver.snapshot()[0].state, 'awaiting-passphrase');
+  assert.equal(receivedItems(document).length, 0);
+  assert.ok(textIn(issue).includes('至少要有一个字母或数字'), squeezed(issue));
+  assert.equal(document.activeElement, document.querySelector('#main input[type=password]'));
+
+  // The real one, in lower case and with dots where the dashes were, is taken as it is.
+  confirmPassphrase(document, sent.passphrase.toLowerCase().replaceAll('-', '.'));
+  assert.equal(app.receivePassphrase, sent.passphrase.replaceAll('-', ''));
+  const card = await receivedItem(document);
+  stopCamera(document);
+  assert.ok(squeezed(card.querySelector('.item__title')).includes('文本消息'));
+  assert.deepEqual(app.staging.list()[0].bytes, encode(MESSAGE));
+});
+
 test('a wrong passphrase is reported, and the right one then completes', async (t) => {
   const sent = await sendFrom((device) => sendText(device, MESSAGE));
 
@@ -167,6 +220,31 @@ test('a wrong passphrase is reported, and the right one then completes', async (
   await receivedItem(document);
   stopCamera(document);
   assert.equal(app.staging.count(), 1, 'only the transfer made under the right passphrase arrives');
+  assert.deepEqual(app.staging.list()[0].bytes, encode(MESSAGE));
+});
+
+test('a transfer made by the first version of the page still arrives, with its passphrase as it was shown', async (t) => {
+  // A policy test string, not a credential for anything.
+  const typed = 'UnitTest-Code 42';
+  const { frames } = await manualFrames({ bytes: encode(MESSAGE), passphrase: typed, kdfId: KDF_IDS.ARGON2ID_V1 });
+
+  const device = openDevice();
+  t.after(() => device.environment.dispose());
+  const { app, document } = device;
+  const codes = frames.map((text) => ({ canvas: codeCanvas(text) }));
+  // In another case it is not the passphrase of that transfer, and the page says why.
+  await startCamera(device, { passphrase: typed.toLowerCase(), frames: codes });
+  const issue = document.querySelector('#main .passfield .field-issue');
+  await waitFor(() => textIn(issue).includes('口令不正确'), 'the rejection');
+  assert.ok(textIn(issue).includes('旧版本'), squeezed(issue));
+  assert.ok(notices(document).some((notice) => notice.includes('区分大小写和符号')), 'the status line says the same');
+  assert.equal(receivedItems(document).length, 0);
+
+  // As it was shown on the old sending screen, it opens.
+  confirmPassphrase(document, typed);
+  assert.equal(app.receivePassphrase, 'UNITTESTCODE42', 'the page keeps the passphrase in its canonical form');
+  const card = await receivedItem(document);
+  stopCamera(document);
   assert.deepEqual(app.staging.list()[0].bytes, encode(MESSAGE));
 });
 

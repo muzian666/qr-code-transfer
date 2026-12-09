@@ -6,11 +6,11 @@
  */
 
 import { buildIv, deriveIvPrefix, deriveNonceMask, seal, sha256 } from '../../web/assets/js/protocol/cipher.js';
-import { buildFrame, buildHeader, encodeFrameText, nonceForIndex } from '../../web/assets/js/protocol/frame.js';
-import { deriveKeyBytes, importAesKey } from '../../web/assets/js/protocol/kdf.js';
+import { KDF_ID, buildFrame, buildHeader, encodeFrameText, nonceForIndex } from '../../web/assets/js/protocol/frame.js';
+import { deriveKeyBytes, importAesKey, passwordBytes } from '../../web/assets/js/protocol/kdf.js';
 import { KIND, dataPlaintextLength, encodeData, encodeManifest, encodeName, manifestPlaintextLength } from '../../web/assets/js/protocol/message.js';
 import { frameCapacity, planTransfer } from '../../web/assets/js/qr/capacity.js';
-import { bytesToHex, hexToBytes, randomBytes, utf8Encode } from '../../web/assets/js/util/bytes.js';
+import { bytesToHex, hexToBytes, randomBytes } from '../../web/assets/js/util/bytes.js';
 
 const DEFAULT_SALT = '000102030405060708090a0b0c0d0e0f';
 
@@ -27,12 +27,13 @@ export async function manualFrames({
   declaredSize, // replaces the real content size
   corruptChunkAt, // index of a data frame whose chunk is altered after hashing
   padFill, // byte the padding is filled with, where a real sender puts zeros
+  kdfId = KDF_ID, // KDF_IDS.ARGON2ID_V1 makes the frames the way the first version of the page did
 }) {
   const capacity = frameCapacity(version, ecc);
   const salt = hexToBytes(saltHex);
   const nameBytes = kind === KIND.FILE ? encodeName(name, 200) : new Uint8Array(0);
   const plan = planTransfer(bytes.length, capacity, nameBytes.length);
-  const rawKey = await deriveKeyBytes(utf8Encode(passphrase), salt);
+  const rawKey = await deriveKeyBytes(passwordBytes(passphrase, kdfId), salt);
   const key = await importAesKey(rawKey, 'encrypt');
   const ivPrefix = await deriveIvPrefix(salt);
   const nonceMask = await deriveNonceMask(key, ivPrefix);
@@ -63,6 +64,7 @@ export async function manualFrames({
     if (padFill !== undefined) plain.fill(padFill, fieldsEnd);
     const nonce = nonceForIndex(index, nonceMask);
     const header = buildHeader(salt, nonce);
+    header[4] = kdfId;
     const cipher = await seal(key, buildIv(ivPrefix, nonce), header, plain);
     frames.push(encodeFrameText(buildFrame(header, cipher, capacity.frameBytes)));
   }

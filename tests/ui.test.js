@@ -12,6 +12,7 @@ import { utf8Decode } from '../web/assets/js/util/bytes.js';
 import { StandInEvent } from './helpers/stand-ins.js';
 import {
   blur,
+  buttonNamed,
   click,
   finishSending,
   fingerprintOf,
@@ -19,6 +20,7 @@ import {
   GENERATED,
   headerButton,
   openDevice,
+  overlay,
   sendText,
   sha256Hex,
   signature,
@@ -310,28 +312,41 @@ test('a file that is too large is refused before it is read', async (t) => {
   assert.equal(textIn(view.querySelector('.field-issue')), '', 'the complaint belongs to the file, not to the text');
 });
 
-test('a weak passphrase keeps the transfer from starting', (t) => {
+test('a weak passphrase is warned about, and is sent once the operator confirms', async (t) => {
   const device = openDevice();
   t.after(() => device.environment.dispose());
   const { document } = device;
+  const message = 'a message';
   click(document.querySelector('#main .choice'));
   const view = document.querySelector('#main .view');
-  type(view.querySelector('textarea'), 'a message');
+  type(view.querySelector('textarea'), message);
   const input = view.querySelector('input[type=password]');
   const generated = input.value;
   assert.match(generated, GENERATED);
   const start = view.querySelector('.btn--block');
   const [eye, regenerate] = view.querySelectorAll('.passfield__row button');
-
-  // Typing a weak passphrase disables the transfer at once.
   const complaint = view.querySelector('.passfield .field-issue');
+
+  // A generated one-time passphrase is strong: there is nothing to complain about.
+  assert.equal(squeezed(complaint), '');
+  assert.equal(start.disabled, false);
+
+  // A weak passphrase does not hold the transfer back. It is warned about, as a
+  // warning and not as an error.
   type(input, 'password');
-  assert.equal(start.disabled, true, 'a common word is not accepted');
+  assert.equal(start.disabled, false, 'a common word is allowed');
   assert.ok(squeezed(complaint).includes('太常见'), squeezed(complaint));
+  assert.ok(complaint.classList.contains('field-issue--warn'));
+  assert.equal(input.classList.contains('input--error'), false);
   type(input, 'abc');
-  assert.equal(start.disabled, true, 'too short');
-  assert.ok(squeezed(complaint).includes('至少需要'), squeezed(complaint));
-  // A freshly generated one enables it again, without typing anything else.
+  assert.ok(squeezed(complaint).includes('偏短'), squeezed(complaint));
+  assert.equal(start.disabled, false, 'and so is a short one');
+
+  // Symbols on their own are no passphrase at all: nothing to derive a key from.
+  type(input, ' -- .. ');
+  assert.equal(start.disabled, true);
+  assert.ok(squeezed(complaint).includes('至少要有一个字母或数字'), squeezed(complaint));
+  // A freshly generated one takes its place, without typing anything else.
   click(regenerate);
   assert.match(input.value, GENERATED);
   assert.notEqual(input.value, generated, 'a fresh one-time passphrase each time');
@@ -347,4 +362,43 @@ test('a weak passphrase keeps the transfer from starting', (t) => {
   assert.equal(input.type, 'text');
   blur(device.window);
   assert.equal(input.type, 'password');
+
+  // A four-digit passphrase can be guessed in moments, so the transfer waits for a decision.
+  type(input, '1234');
+  click(start);
+  const dialog = overlay(document);
+  assert.ok(dialog, 'the transfer waits to be confirmed');
+  assert.ok(squeezed(dialog).includes('口令强度不足'), squeezed(dialog));
+  assert.ok(squeezed(dialog).includes('约7位'), `the estimate is given (${squeezed(dialog)})`);
+  assert.ok(!squeezed(dialog.querySelector('.dialog__body')).includes('1234'), 'the passphrase is not repeated');
+  assert.equal(squeezed(buttonNamed(dialog, '仍然传输')), '仍然传输');
+  assert.equal(start.disabled, true, 'and cannot be started a second time meanwhile');
+
+  // Declining leaves everything as it was.
+  click(buttonNamed(dialog, '取消'));
+  await sleep(0);
+  assert.equal(overlay(document), null);
+  assert.equal(document.querySelector('.stage'), null, 'nothing is sent');
+  assert.equal(input.value, '1234', 'the passphrase is left as it was typed');
+  assert.equal(document.activeElement, input);
+  assert.equal(start.disabled, false);
+
+  // Accepting sends it, under that passphrase and no other.
+  click(start);
+  click(buttonNamed(overlay(document), '仍然传输'));
+  const { frames } = await finishSending(device);
+  assert.equal(frames.length, 1);
+  const shown = document.querySelector('.passrow .fingerprint');
+  click(document.querySelector('.passrow button'));
+  assert.equal(squeezed(shown), '1234', 'the sending screen shows it as it was typed');
+  const reader = new ReceiverSession();
+  reader.setPassphrase('1234');
+  assert.deepEqual((await reader.ingestText(frames[0].text)).bytes, encode(message));
+  reader.dispose();
+  const stranger = new ReceiverSession();
+  stranger.setPassphrase('12345');
+  assert.equal(await stranger.ingestText(frames[0].text), null, 'weak is not the same as open');
+  stranger.dispose();
+  click(document.querySelector('.stage__controls .btn--danger'));
+  assert.equal(document.querySelector('.stage'), null);
 });

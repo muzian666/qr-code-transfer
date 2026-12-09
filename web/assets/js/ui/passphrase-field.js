@@ -1,13 +1,17 @@
 /**
  * The passphrase input. On the sending side it offers a generated one-time
- * code and enforces the strength policy; on the receiving side it is a plain
- * field that can be filled in before or after scanning starts.
+ * code and shows how strong the passphrase is; a weak one is a warning, not a
+ * refusal. On the receiving side it is a plain field that can be filled in
+ * before or after scanning starts.
+ *
+ * Whatever was typed counts as one passphrase whatever its case and whatever
+ * symbols it contains, so `value` is the canonical form (see passphrase.js).
  *
  * The field tells password managers to ignore it, never reveals its value
  * unless asked, and re-masks itself when the window loses focus.
  */
 
-import { estimateStrength, generatePassphrase, normalizePassphrase } from '../protocol/passphrase.js';
+import { estimateStrength, generatePassphrase, normalizePassphrase, SYMBOLS_ONLY_ISSUE } from '../protocol/passphrase.js';
 import { button, clear, h, icon, setText } from './dom.js';
 
 let fieldSeq = 0;
@@ -24,9 +28,13 @@ export function createPassphraseField({
   fieldSeq += 1;
   const inputId = `passfield-${fieldSeq}`;
   let revealed = false;
+  /** @type {string | null} what the page has reported about the last attempt */
   let externalError = null;
+  /** @type {string | null} a neutral hint that stands in for a complaint */
   let note = null;
   let committed = null;
+  /** The text last committed, as it was typed. */
+  let committedRaw = '';
   const changeHandlers = [];
 
   const input = h('input', {
@@ -93,24 +101,35 @@ export function createPassphraseField({
   function refresh() {
     const value = api.value;
     const strengthInfo = estimateStrength(value);
+    const typed = input.value.trim();
+    // A weak passphrase is warned about, not refused: the transfer may start
+    // once the operator has confirmed that they know the risk.
+    const warning = (meter && value && !strengthInfo.acceptable ? strengthInfo.issue : null) ?? (typed && !value ? SYMBOLS_ONLY_ISSUE : null);
     strength.dataset.score = String(value ? strengthInfo.score : 0);
     setText(strengthLabel, value ? `${strengthInfo.label} · 约 ${Math.round(strengthInfo.bits)} 位` : '');
     let message = externalError;
-    if (!message && meter && value && !strengthInfo.acceptable) message = strengthInfo.issue;
+    if (!message && warning) message = warning;
     if (!message && note) message = note;
-    input.classList.toggle('input--error', Boolean(externalError) || (meter && Boolean(value) && !strengthInfo.acceptable));
+    input.classList.toggle('input--error', Boolean(externalError));
+    issue.classList.toggle('field-issue--warn', !externalError && warning !== null && message === warning);
     setText(issue, message ?? '');
   }
 
   const api = {
     element,
     input,
+    /** The passphrase in its canonical form: upper case, letters and digits only. */
     get value() {
       return normalizePassphrase(input.value);
+    },
+    /** The text exactly as it was typed. */
+    get raw() {
+      return input.value;
     },
     set value(code) {
       input.value = code;
       committed = normalizePassphrase(code);
+      committedRaw = code;
       externalError = null;
       note = null;
       refresh();
@@ -127,6 +146,7 @@ export function createPassphraseField({
     clear() {
       input.value = '';
       committed = '';
+      committedRaw = '';
       externalError = null;
       note = null;
       if (revealed) toggleReveal();
@@ -171,10 +191,15 @@ export function createPassphraseField({
   });
   // The value is committed on Enter or when the field loses focus. A receiver
   // acts on a committed value only, so a half-typed passphrase is never tried.
+  // It is handed over with the text as it was typed, which the first version
+  // of the protocol derived its keys from (see ReceiverSession). That is also
+  // why a passphrase that was only retyped in another case is committed again.
   const commit = () => {
-    if (api.value === committed) return;
-    committed = api.value;
-    onCommit?.(committed);
+    const value = api.value;
+    if (value === committed && input.value === committedRaw) return;
+    committed = value;
+    committedRaw = input.value;
+    onCommit?.(value, input.value);
   };
   input.addEventListener('keydown', (event) => {
     if (event.key === 'Enter') {

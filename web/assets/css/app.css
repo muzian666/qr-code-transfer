@@ -583,6 +583,11 @@ a {
   font-size: 13px;
 }
 
+/* A complaint that does not block anything, such as a weak passphrase. */
+.field-issue--warn {
+  color: var(--warn);
+}
+
 .select {
   height: 40px;
   padding: 0 32px 0 12px;

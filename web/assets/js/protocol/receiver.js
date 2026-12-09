@@ -4,9 +4,15 @@
  *   const receiver = new ReceiverSession();
  *   receiver.on('complete', ({ item }) => { ... });     // item: { kind, name, bytes, size, sha256 }
  *   receiver.on('progress', (transfer) => { ... });      // snapshot, see snapshot()
- *   receiver.setPassphrase(normalizePassphrase(input));   // may be called before or after scanning starts
+ *   receiver.setPassphrase(textAsTyped);                 // may be called before or after scanning starts
  *   await receiver.ingestText(qrText);                    // for every QR code the camera reads
  *   receiver.dispose();
+ *
+ * The passphrase is taken as it was typed, in any case and with or without
+ * symbols. Frames carry the KDF id they were made with, and the passphrase is
+ * brought into the form that id was defined on: the current one, which
+ * ignores case and symbols, or the first one, which used the typed text as it
+ * was. So a receiver on this version still reads what the first version sent.
  *
  * Frames are authenticated and decrypted one by one; a frame the passphrase
  * does not open is dropped. Three such failures without a single success mark
@@ -19,10 +25,12 @@
  */
 
 import { buildIv, deriveIvPrefix, open, sha256 } from './cipher.js';
-import { parseFrameText } from './frame.js';
-import { deriveKeyBytes, importAesKey } from './kdf.js';
+import { parseFrameText, SUPPORTED_KDF_IDS } from './frame.js';
+import { deriveKeyBytes, importAesKey, passwordBytes } from './kdf.js';
 import { decodePlaintext, FRAME_TYPE, KIND, ProtocolError, sanitizeName } from './message.js';
-import { bytesToHex, constantTimeEqual, utf8Encode, wipe } from '../util/bytes.js';
+import { bytesToHex, constantTimeEqual, wipe } from '../util/bytes.js';
+
+/** @typedef {import('./frame.js').KdfId} KdfId */
 
 export const MAX_PLAINTEXT_BYTES = 64 * 1024 * 1024;
 
@@ -49,10 +57,17 @@ export const TRANSFER_STATE = Object.freeze({
   FAILED: 'failed',
 });
 
-function newTransfer(salt, now) {
+/**
+ * @param {Uint8Array} salt
+ * @param {KdfId} kdfId
+ * @param {number} now
+ */
+function newTransfer(salt, kdfId, now) {
   return {
     id: bytesToHex(salt),
     salt,
+    /** The form of the passphrase this transfer's key was derived from. */
+    kdfId,
     state: TRANSFER_STATE.AWAITING,
     key: null,
     ivPrefix: null,
@@ -80,6 +95,8 @@ function snapshot(t) {
   return {
     id: t.id,
     state: t.state,
+    /** The form of the passphrase the frames of this transfer are made with (KDF id). */
+    kdfId: t.kdfId,
     kind: t.manifest ? t.manifest.kind : null,
     name: t.safeName,
     size: t.manifest ? t.manifest.size : null,
@@ -103,7 +120,8 @@ export class ReceiverSession {
     this._transfers = new Map();
     this._accepted = new Set();
     this._derivations = [];
-    this._password = null;
+    /** The passphrase as UTF-8 bytes, in the form each KDF id derives from. */
+    this._passwords = new Map();
     this._epoch = 0;
     this._disposed = false;
   }
@@ -131,12 +149,25 @@ export class ReceiverSession {
     }
   }
 
-  /** Normalised passphrase, or null to clear it. Safe to call at any time. */
+  /**
+   * The passphrase as it was typed, or null to clear it. Safe to call at any time.
+   * @param {string | null | undefined} passphrase
+   */
   setPassphrase(passphrase) {
     if (this._disposed) return;
-    wipe(this._password);
-    this._password = typeof passphrase === 'string' && passphrase.length > 0 ? utf8Encode(passphrase) : null;
+    this._wipePasswords();
+    if (typeof passphrase === 'string') {
+      for (const kdfId of SUPPORTED_KDF_IDS) {
+        const password = passwordBytes(passphrase, kdfId);
+        if (password) this._passwords.set(kdfId, password);
+      }
+    }
     this._epoch += 1;
+  }
+
+  _wipePasswords() {
+    for (const password of this._passwords.values()) wipe(password);
+    this._passwords.clear();
   }
 
   /** Snapshots of the tracked transfers, oldest first. */
@@ -156,11 +187,11 @@ export class ReceiverSession {
       if (parsed.reason !== 'foreign') this._notice(parsed.reason);
       return null;
     }
-    const { salt, nonce, header, cipher } = parsed.frame;
+    const { kdfId, salt, nonce, header, cipher } = parsed.frame;
     const id = bytesToHex(salt);
     let transfer = this._transfers.get(id);
     if (!transfer) {
-      transfer = this._openTransfer(salt, id);
+      transfer = this._openTransfer(salt, id, kdfId);
       if (!transfer) {
         this._notice('busy');
         return null;
@@ -174,9 +205,16 @@ export class ReceiverSession {
       return null;
     }
 
+    // The passphrase takes the form of the frame's KDF id, so a frame made
+    // with the other one needs the key derived all over again.
+    if (transfer.key && transfer.kdfId !== kdfId) {
+      transfer.key = null;
+      transfer.ivPrefix = null;
+    }
+
     if (!transfer.key) {
       if (transfer.state === TRANSFER_STATE.DERIVING) return null;
-      if (!this._password) {
+      if (!this._passwords.get(kdfId)) {
         this._prompt(transfer, 'passphrase-required');
         return null;
       }
@@ -186,13 +224,14 @@ export class ReceiverSession {
         this._notice('derivation-throttled');
         return null;
       }
+      transfer.kdfId = kdfId;
       transfer.state = TRANSFER_STATE.DERIVING;
       transfer.epoch = this._epoch;
       transfer.failures = 0;
       transfer.successes = 0;
       this._emit('progress', { transfer: snapshot(transfer) });
       try {
-        const rawKey = await deriveKeyBytes(this._password, transfer.salt);
+        const rawKey = await deriveKeyBytes(this._passwords.get(kdfId), transfer.salt);
         transfer.key = await importAesKey(rawKey, 'decrypt');
         transfer.ivPrefix = await deriveIvPrefix(transfer.salt);
       } catch {
@@ -262,8 +301,7 @@ export class ReceiverSession {
     this._transfers.clear();
     this._accepted.clear();
     this._handlers.clear();
-    wipe(this._password);
-    this._password = null;
+    this._wipePasswords();
   }
 
   _accept(text) {
@@ -273,7 +311,12 @@ export class ReceiverSession {
     }
   }
 
-  _openTransfer(salt, id) {
+  /**
+   * @param {Uint8Array} salt
+   * @param {string} id
+   * @param {KdfId} kdfId
+   */
+  _openTransfer(salt, id, kdfId) {
     if (this._transfers.size >= this._limits.maxTransfers) {
       const finished = [...this._transfers.values()].filter(
         (t) => t.state === TRANSFER_STATE.COMPLETE || t.state === TRANSFER_STATE.FAILED,
@@ -284,7 +327,7 @@ export class ReceiverSession {
       oldest.key = null;
       this._transfers.delete(oldest.id);
     }
-    const transfer = newTransfer(salt, this._now());
+    const transfer = newTransfer(salt, kdfId, this._now());
     this._transfers.set(id, transfer);
     return transfer;
   }

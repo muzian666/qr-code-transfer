@@ -84,7 +84,7 @@ export function createSendView(app, params = {}) {
   const passphrase = createPassphraseField({
     generate: true,
     meter: true,
-    hint: '接收端需要输入相同的口令。每次传输都会生成新的一次性口令。',
+    hint: '接收端输入相同的口令即可：不区分大小写，空格和符号可以省略。默认每次生成新的一次性口令。',
     onEnter: start,
   });
   passphrase.value = generatePassphrase();
@@ -232,6 +232,8 @@ export function createSendView(app, params = {}) {
   });
 
   textArea.addEventListener('input', () => refresh());
+  // The start button follows the passphrase field: symbols on their own leave nothing to send with.
+  passphrase.onChange(() => refresh());
 
   function currentContent() {
     if (isRelay) {
@@ -296,7 +298,8 @@ export function createSendView(app, params = {}) {
     } else {
       summary.hidden = true;
     }
-    startButton.disabled = busy || !content || !result.plan || !passphrase.strength.acceptable;
+    // A weak passphrase does not block the transfer; it only asks for confirmation.
+    startButton.disabled = busy || !content || !result.plan || !passphrase.value;
     app.setViewDirty(!isRelay && Boolean(content));
   }
 
@@ -304,6 +307,24 @@ export function createSendView(app, params = {}) {
     if (busy || startButton.disabled) return;
     const content = currentContent();
     if (!content) return;
+    // A weak passphrase is allowed, but only once the operator has been told what it means.
+    const strength = passphrase.strength;
+    if (!strength.acceptable) {
+      busy = true;
+      startButton.disabled = true;
+      const proceed = await app.confirm({
+        title: '口令强度不足',
+        message: `这个口令估算只有约 ${Math.round(strength.bits)} 位强度。拍到二维码的人可以不受限制地反复尝试口令，口令越弱越快被猜中，内容也就会泄露。建议点「生成」换一个一次性口令。仍要用这个口令传输吗？`,
+        confirmLabel: '仍然传输',
+        danger: true,
+      });
+      busy = false;
+      refresh();
+      if (!proceed) {
+        passphrase.focus();
+        return;
+      }
+    }
     const code = passphrase.value;
     busy = true;
     startButton.disabled = true;
@@ -317,12 +338,15 @@ export function createSendView(app, params = {}) {
         passphrase: code,
         version: presetById(app.settings.qrSize).version,
         ecc: app.settings.ecc,
+        // A weak passphrase has been confirmed above, if there was one.
+        allowWeakPassphrase: true,
       });
       // The session now reads these bytes on the stage view, which wipes them when it ends.
       handover = true;
       app.navigate('send-stage', {
         session,
-        passphraseText: code,
+        // Shown as it was typed, with its dashes if it has any: the receiver may type it either way.
+        passphraseText: passphrase.raw,
         pinId: relayEntry ? relayEntry.id : null,
         bytesToWipe: relayEntry ? null : content.bytes,
       });
@@ -339,8 +363,6 @@ export function createSendView(app, params = {}) {
   renderSegment();
   renderSource();
   refresh();
-  // The strength of the passphrase decides whether the transfer may start.
-  passphrase.onChange(() => refresh());
   const offMask = app.addMask(() => passphrase.mask());
 
   return {

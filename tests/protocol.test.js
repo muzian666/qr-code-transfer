@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createCipheriv, createHash } from 'node:crypto';
 import { test } from 'node:test';
 
-import { HEADER_LEN, TAG_LEN, nonceForIndex } from '../web/assets/js/protocol/frame.js';
+import { HEADER_LEN, KDF_ID, KDF_IDS, TAG_LEN, nonceForIndex } from '../web/assets/js/protocol/frame.js';
 import { KIND } from '../web/assets/js/protocol/message.js';
 import { ReceiverSession, LIMITS, TRANSFER_STATE, MAX_PLAINTEXT_BYTES } from '../web/assets/js/protocol/receiver.js';
 import { SenderSession, WeakPassphraseError } from '../web/assets/js/protocol/sender.js';
@@ -480,7 +480,7 @@ test('a whole frame, built from the specification with OpenSSL alone, is accepte
   // The vector of docs/SECURITY.md, rebuilt here step by step from the written rules with
   // nothing of this application but the receiver: the key comes from kdf.test.js.
   const salt = Buffer.from('000102030405060708090a0b0c0d0e0f', 'hex');
-  const key = Buffer.from('83e12a74ac11d4b92c3710f5001ec48999e5d6f8d5b8eb70a4c717f24d5a176c', 'hex');
+  const key = Buffer.from('14a6498a6a0a0067a67aa586a81a5f5292dd9e4df45159eaef2d3c286d12ee43', 'hex');
   const content = Buffer.from('interop test vector', 'utf8');
 
   const ivPrefix = createHash('sha256').update(Buffer.concat([Buffer.from('QRT frame iv v1'), salt])).digest().subarray(0, 8);
@@ -490,7 +490,7 @@ test('a whole frame, built from the specification with OpenSSL alone, is accepte
   maskCipher.setAAD(Buffer.from('QRT frame nonce mask v1'));
   maskCipher.final();
   const mask = maskCipher.getAuthTag().readUInt32BE(0);
-  assert.equal(mask >>> 0, 0x28848a13);
+  assert.equal(mask >>> 0, 0xf90c85ed);
 
   const mix32 = (x) => {
     x ^= x >>> 16;
@@ -502,7 +502,7 @@ test('a whole frame, built from the specification with OpenSSL alone, is accepte
   };
 
   // The header: magic, version, KDF, salt, and the nonce of frame 0.
-  const header = Buffer.concat([Buffer.from([0x51, 0x54, 0x58, 0x01, 0x01]), salt, Buffer.alloc(4)]);
+  const header = Buffer.concat([Buffer.from([0x51, 0x54, 0x58, 0x01, 0x02]), salt, Buffer.alloc(4)]);
   header.writeUInt32BE(mix32(mask), 21);
 
   // The plaintext of the manifest frame, in a version 10 / M frame of 207 bytes.
@@ -521,9 +521,10 @@ test('a whole frame, built from the specification with OpenSSL alone, is accepte
   const frame = Buffer.concat([header, cipher.update(plain), cipher.final(), cipher.getAuthTag()]);
   assert.equal(
     bytesToHex(new Uint8Array(frame)),
-    '5154580101000102030405060708090a0b0c0d0e0fcd3c9373cd1ebeb5b6c58052b422a1890f0816561a82e989d405f1c2f46365a71024fcef0de67c5a66fcefd6d2997b65b054af7407f8fb5330a400b317383d8b0c1d0dff136584590f5a764d3154b40fbdf67564345dd58348e961498e4dc22066dfe0f4c88b18d1122bb90f1c32a4ecc27be29cd5cfd98ba25bf8c74cbe67377c8be2e5dc0e723064007ce6ae4486bb6c1eb0ca3c61f82eba3b6c7ea2a6364e916a57de5162567ba83083d9c292b8cfacf7a23911496bafc24d',
+    '5154580102000102030405060708090a0b0c0d0e0f6a61e4b89a409bf707b0de55e4ae4ac6e6568cd023f0e63086eb8fff5cde5debc29aff091c31a0db82693ebd55f0b2a25ee8c8a09e5d0c6657cd9afded53c7015954bd533d666df48c0660f5a8c0a5541bb56e93af330175516d0b7432cf608f6bc48414d5403b0cae4f59e5421286d6b8ee9430f4465856c4a0d29114d943433828b1dbeebe264c13711be4c78fa0daf623e64017261498f44ae2e8d31c020ab6371841a9438df7795e0b99ff9510daf3e673e1a57e7b545f9f',
     'the frame the specification describes',
   );
+  assert.equal(createHash('sha256').update(frame).digest('hex'), '70c6af50412984e9e8573433f17122777933165f50e79152f23e9c914502ccd2');
 
   // The other test sender builds the same frame, and the receiver takes it.
   const { frames } = await manualFrames({ bytes: new Uint8Array(content), passphrase: PASSPHRASE, version: 10, ecc: 'M' });
@@ -650,14 +651,99 @@ test('sender refuses invalid input', async () => {
   );
 });
 
-test('sender refuses a weak passphrase, whatever the interface asks for', async () => {
+test('sender refuses a weak passphrase unless the interface has confirmed it', async () => {
   const bytes = utf8Encode('hello');
-  for (const weak of ['password', '12345678', 'aaaaaaaa', 'abcdefgh', 'qwerty12', 'abc']) {
-    await assert.rejects(SenderSession.create({ kind: KIND.TEXT, bytes, passphrase: weak, version: 20, ecc: 'M' }), WeakPassphraseError, weak);
+  const weak = ['password', '12345678', 'aaaaaaaa', 'abcdefgh', 'qwerty12', 'abc', '1234'];
+  for (const pw of weak) {
+    await assert.rejects(SenderSession.create({ kind: KIND.TEXT, bytes, passphrase: pw, version: 20, ecc: 'M' }), WeakPassphraseError, pw);
+  }
+  // Confirmed: the transfer goes out and arrives like any other.
+  for (const pw of weak) {
+    const session = await SenderSession.create({ kind: KIND.TEXT, bytes, passphrase: pw, version: 20, ecc: 'M', allowWeakPassphrase: true });
+    const receiver = new ReceiverSession();
+    receiver.setPassphrase(pw);
+    const log = listen(receiver);
+    const [item] = await feedAll(receiver, session);
+    assert.equal(utf8Decode(item.bytes), 'hello', pw);
+    assert.equal(log.of('error').length, 0, pw);
+    session.dispose();
+    receiver.dispose();
+  }
+  // Nothing at all is never a passphrase, whatever the interface says.
+  for (const empty of ['', '   ', '----', null, undefined]) {
+    await assert.rejects(SenderSession.create({ kind: KIND.TEXT, bytes, passphrase: empty, version: 20, ecc: 'M', allowWeakPassphrase: true }), TypeError);
   }
   const session = await SenderSession.create({ kind: KIND.TEXT, bytes, passphrase: PASSPHRASE, version: 20, ecc: 'M' });
   assert.equal(session.count, 1);
   session.dispose();
+});
+
+test('the passphrase can be typed in any case, with or without symbols, on either side', async () => {
+  const bytes = utf8Encode('0x71C7656EC7ab88b098defB751B5f6d8976F');
+  // Policy test inputs, not credentials for anything: how it was set, and how it was typed at the other end.
+  for (const [set, typed] of [
+    ['MPFX-EKB3-VBW5-5HJX', 'mpfx ekb3 vbw5 5hjx'],
+    ['mpfxekb3vbw55hjx', 'MPFX-EKB3-VBW5-5HJX'],
+    ['TradeDesk-2026-qx', 'TRADE DESK 2026 QX'],
+    ['ＴｒａｄｅＤｅｓｋ２０２６ＱＸ', 'trade.desk.2026.qx'],
+  ]) {
+    const session = await SenderSession.create({ kind: KIND.TEXT, bytes, passphrase: set, version: 15, ecc: 'M' });
+    assert.equal(base45Decode(await session.frameText(0))[4], KDF_ID, 'the frame says which form the passphrase is in');
+    const receiver = new ReceiverSession();
+    receiver.setPassphrase(typed);
+    const log = listen(receiver);
+    const [item] = await feedAll(receiver, session);
+    assert.equal(utf8Decode(item.bytes), utf8Decode(bytes), `${set} / ${typed}`);
+    assert.equal(log.of('passphrase-rejected').length, 0, `${set} / ${typed}`);
+    session.dispose();
+    receiver.dispose();
+  }
+});
+
+test('frames made by the first version of the page are still received', async () => {
+  const bytes = randomBytes(3000);
+  // The first version derived its key from the text as it was typed, and its frames say so.
+  const { frames } = await manualFrames({ bytes, passphrase: PASSPHRASE, version: 10, ecc: 'M', kdfId: KDF_IDS.ARGON2ID_V1 });
+  assert.equal(base45Decode(frames[0])[4], KDF_IDS.ARGON2ID_V1);
+  const receiver = new ReceiverSession();
+  // The passphrase then has to be typed the way it was on the sending screen.
+  receiver.setPassphrase(PASSPHRASE);
+  const log = listen(receiver);
+  const items = [];
+  for (const index of shuffled(frames.map((_, i) => i), 5)) {
+    const item = await receiver.ingestText(frames[index]);
+    if (item) items.push(item);
+  }
+  assert.equal(items.length, 1);
+  assert.deepEqual(items[0].bytes, bytes);
+  assert.equal(log.of('error').length, 0);
+  receiver.dispose();
+
+  // Typed in another case, it is a wrong passphrase for those frames, and is reported as one.
+  const other = new ReceiverSession();
+  other.setPassphrase(PASSPHRASE.toUpperCase());
+  const otherLog = listen(other);
+  for (let attempt = 0; attempt < LIMITS.rejectionThreshold; attempt += 1) await other.ingestText(frames[0]);
+  assert.equal(otherLog.of('passphrase-rejected').length, 1);
+  assert.equal(otherLog.of('complete').length, 0);
+  other.dispose();
+
+  // A current frame that claims the other id is not the frame it claims to be: the receiver
+  // derives again for that id, refuses the frame, and still takes the real one after it.
+  const session = await SenderSession.create({ kind: KIND.TEXT, bytes: randomBytes(700), passphrase: PASSPHRASE, version: 20, ecc: 'M' });
+  const mixed = new ReceiverSession();
+  mixed.setPassphrase(PASSPHRASE);
+  const mixedLog = listen(mixed);
+  await feed(mixed, session, 0);
+  const relabelled = base45Decode(await session.frameText(1));
+  relabelled[4] = KDF_IDS.ARGON2ID_V1;
+  assert.equal(await mixed.ingestText(base45Encode(relabelled)), null);
+  assert.equal(mixed.snapshot()[0].receivedDataFrames, 0);
+  const [item] = await feedAll(mixed, session);
+  assert.equal(item.sha256, session.hashHex);
+  assert.equal(mixedLog.of('error').length, 0);
+  session.dispose();
+  mixed.dispose();
 });
 
 test('sender session is single-use after dispose', async () => {
@@ -675,7 +761,7 @@ test('receiver rejects what the frame parser flags as a different protocol', asy
   const receiver = new ReceiverSession();
   receiver.setPassphrase(PASSPHRASE);
   const log = listen(receiver);
-  for (const [offset, value] of [[3, 0x02], [4, 0x02]]) {
+  for (const [offset, value] of [[3, 0x02], [4, 0x03]]) {
     const copy = raw.slice();
     copy[offset] = value;
     await receiver.ingestText(base45Encode(copy));

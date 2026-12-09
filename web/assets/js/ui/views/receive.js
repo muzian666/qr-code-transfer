@@ -4,6 +4,7 @@
  * compared the checksum with the sending screen.
  */
 
+import { KDF_IDS } from '../../protocol/frame.js';
 import { KIND } from '../../protocol/message.js';
 import { TRANSFER_STATE } from '../../protocol/receiver.js';
 import { CameraError, CameraScanner } from '../../qr/camera.js';
@@ -51,7 +52,9 @@ export function createReceiveView(app) {
   // --- controls ------------------------------------------------------------
 
   const passphrase = createPassphraseField({
-    hint: camera ? '可以先开始扫描，识别到二维码后再输入；输入后按回车确认。' : '当前访问方式无法调用摄像头，可用「识别二维码图片」。输入口令后按回车确认。',
+    hint: camera
+      ? '不区分大小写，空格和符号可以省略。可以先开始扫描，识别到二维码后再输入，按回车确认。'
+      : '当前访问方式无法调用摄像头，可用「识别二维码图片」。口令不区分大小写，输入后按回车确认。',
     // The receiver acts on a committed value only, so a half-typed passphrase is never tried.
     onCommit: applyPassphrase,
   });
@@ -196,10 +199,17 @@ export function createReceiveView(app) {
 
   // --- passphrase ------------------------------------------------------------
 
-  /** Called with the committed passphrase: on Enter, or when the field loses focus. */
-  function applyPassphrase(value) {
+  /**
+   * Called with the committed passphrase, on Enter or when the field loses
+   * focus. The page works with the canonical form; the receiver also gets the
+   * text as it was typed, for frames that an older sender derived from that.
+   * @param {string} value the canonical form; empty when nothing is left of the input
+   * @param {string} raw the text as it was typed
+   */
+  function applyPassphrase(value, raw) {
     app.receivePassphrase = value || null;
-    receiver.setPassphrase(value || null);
+    // Symbols on their own are no passphrase, whatever an older sender made of them.
+    receiver.setPassphrase(value ? raw : null);
     passphrase.clearError();
     if (value) {
       hadPassphrase = true;
@@ -208,6 +218,23 @@ export function createReceiveView(app) {
   }
 
   passphrase.onChange(() => passphrase.clearError());
+
+  /**
+   * The first version of the page derived its key from the passphrase exactly
+   * as it was typed, so for its transfers case and symbols do matter.
+   * @param {{ transferId: string }} payload
+   */
+  function onPassphraseRejected({ transferId }) {
+    const legacy = receiver.snapshot().some((t) => t.id === transferId && t.kdfId === KDF_IDS.ARGON2ID_V1);
+    passphrase.showError(legacy ? '口令不正确。这次传输来自旧版本，请照发送端屏幕原样输入，然后按回车。' : '口令不正确。请对照发送端重新输入，然后按回车。');
+    setStatus(
+      'danger',
+      legacy
+        ? '口令不正确，未能解密。旧版本的传输区分大小写和符号，请与发送端的口令逐字一致。'
+        : '口令不正确，未能解密。请对照发送端重新输入；不区分大小写，空格和符号可以省略。',
+    );
+    if (app.settings.sound) playTone('error');
+  }
 
   // --- receiver events -------------------------------------------------------
 
@@ -218,13 +245,7 @@ export function createReceiveView(app) {
     }),
   );
 
-  cleanups.push(
-    receiver.on('passphrase-rejected', () => {
-      passphrase.showError('口令不正确。请对照发送端重新输入，然后按回车。');
-      setStatus('danger', '口令不正确，未能解密。请确认与发送端的口令完全一致（区分大小写）。');
-      if (app.settings.sound) playTone('error');
-    }),
-  );
+  cleanups.push(receiver.on('passphrase-rejected', onPassphraseRejected));
 
   cleanups.push(receiver.on('progress', ({ transfer }) => showProgress(transfer)));
 

@@ -12,8 +12,8 @@ import { IV_LEN, IV_PREFIX_LEN, buildIv, deriveIvPrefix, deriveNonceMask, open, 
 import { importAesKey } from '../web/assets/js/protocol/kdf.js';
 import { bytesToHex, hexToBytes, randomBytes } from '../web/assets/js/util/bytes.js';
 
-// Conformance vectors: the test passphrase of kdf.test.js under the transfer salt 000102…0f.
-const KEY_HEX = '83e12a74ac11d4b92c3710f5001ec48999e5d6f8d5b8eb70a4c717f24d5a176c';
+// Conformance vectors: the test passphrase of kdf.test.js, in its canonical form, under the transfer salt 000102…0f.
+const KEY_HEX = '14a6498a6a0a0067a67aa586a81a5f5292dd9e4df45159eaef2d3c286d12ee43';
 const SALT = hexToBytes('000102030405060708090a0b0c0d0e0f');
 const OTHER_KEY_HEX = `84${KEY_HEX.slice(2)}`;
 
@@ -35,7 +35,7 @@ test('nonce mask is the GCM tag of an empty message under a reserved IV', async 
   const prefix = hexToBytes('284af1915dc7278f');
   const mask = await deriveNonceMask(await encrypt(), prefix);
   assert.equal(mask.length, IV_LEN - IV_PREFIX_LEN);
-  assert.equal(bytesToHex(mask), '28848a13');
+  assert.equal(bytesToHex(mask), 'f90c85ed');
   assert.deepEqual(mask, await deriveNonceMask(await encrypt(), prefix), 'the same for the same key and salt');
 
   // The same value, computed by OpenSSL rather than by WebCrypto: the tag of an empty

@@ -3,6 +3,7 @@ import { test } from 'node:test';
 
 import {
   HEADER_LEN,
+  KDF_ID,
   KDF_IDS,
   MIN_FRAME_LEN,
   buildFrame,
@@ -56,7 +57,9 @@ test('header layout: nothing in it depends on the content or the frame position'
   const header = buildHeader(salt, nonce);
   assert.equal(HEADER_LEN, 25);
   assert.equal(header.length, HEADER_LEN);
-  assert.deepEqual([...header.subarray(0, 5)], [0x51, 0x54, 0x58, 0x01, KDF_IDS.ARGON2ID_V1]); // "QTX" v1 argon2id
+  assert.equal(KDF_ID, KDF_IDS.ARGON2ID_V2, 'new frames go out with the current KDF id');
+  assert.deepEqual([...header.subarray(0, 5)], [0x51, 0x54, 0x58, 0x01, KDF_ID]); // "QTX" v1 argon2id over the canonical passphrase
+  assert.equal(header[4], 0x02);
   assert.deepEqual(header.subarray(5, 21), salt);
   assert.deepEqual([...header.subarray(21, 25)], [10, 11, 12, 13]);
   assert.throws(() => buildHeader(salt.subarray(0, 8), nonce), RangeError);

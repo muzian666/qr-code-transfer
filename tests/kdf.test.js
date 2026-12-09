@@ -2,16 +2,45 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { argon2id } from '../web/vendor/noble/argon2.js';
-import { ARGON2_PARAMS, MIN_SALT_LEN, deriveKeyBytes, importAesKey } from '../web/assets/js/protocol/kdf.js';
+import { ARGON2_PARAMS, MIN_SALT_LEN, deriveKeyBytes, importAesKey, passwordBytes } from '../web/assets/js/protocol/kdf.js';
+import { KDF_IDS } from '../web/assets/js/protocol/frame.js';
 import { bytesToHex, hexToBytes, randomBytes, utf8Encode } from '../web/assets/js/util/bytes.js';
 
 const repeat = (byte, n) => new Uint8Array(n).fill(byte);
 
-test('the protocol profile agrees with an independent implementation', async () => {
+// Test input only; not a credential for anything.
+const TYPED = 'unit-test pass phrase';
+const SALT = '000102030405060708090a0b0c0d0e0f';
+
+test('the protocol profile agrees with an independent implementation, for both passphrase forms', async () => {
   // The test passphrase under the transfer salt 000102…0f, with the protocol's own parameters.
-  // The key below was computed with golang.org/x/crypto/argon2 as well as with the vendored code.
-  const key = await deriveKeyBytes(utf8Encode('unit-test pass phrase'), hexToBytes('000102030405060708090a0b0c0d0e0f'));
-  assert.equal(bytesToHex(key), '83e12a74ac11d4b92c3710f5001ec48999e5d6f8d5b8eb70a4c717f24d5a176c');
+  // Both keys were computed with golang.org/x/crypto/argon2 as well as with the vendored code.
+  const salt = hexToBytes(SALT);
+  // The current form: the passphrase in its canonical form, UNITTESTPASSPHRASE.
+  assert.equal(bytesToHex(await deriveKeyBytes(passwordBytes(TYPED), salt)), '14a6498a6a0a0067a67aa586a81a5f5292dd9e4df45159eaef2d3c286d12ee43');
+  // The form of the first version: the text as it was typed.
+  assert.equal(
+    bytesToHex(await deriveKeyBytes(passwordBytes(TYPED, KDF_IDS.ARGON2ID_V1), salt)),
+    '83e12a74ac11d4b92c3710f5001ec48999e5d6f8d5b8eb70a4c717f24d5a176c',
+  );
+});
+
+test('the passphrase takes the form that its KDF id was defined on', () => {
+  // Typed in any case, with or without symbols: the same bytes for the current id.
+  const forms = ['MpFx-EkB3-VbW5-5hjx', 'mpfx ekb3 vbw5 5hjx', 'MPFXEKB3VBW55HJX'];
+  const current = forms.map((pw) => bytesToHex(passwordBytes(pw)));
+  assert.equal(new Set(current).size, 1, current.join(' '));
+  // The first version used the text exactly as it was typed.
+  assert.equal(bytesToHex(passwordBytes('MpFx-EkB3-VbW5-5hjx', KDF_IDS.ARGON2ID_V1)), bytesToHex(utf8Encode('MpFx-EkB3-VbW5-5hjx')));
+  assert.notEqual(bytesToHex(passwordBytes('mpfxekb3vbw55hjx', KDF_IDS.ARGON2ID_V1)), current[0]);
+  // Nothing is left of an empty input, and there is no such thing as no passphrase.
+  for (const empty of ['', '   ', null, undefined]) {
+    assert.equal(passwordBytes(empty), null);
+    assert.equal(passwordBytes(empty, KDF_IDS.ARGON2ID_V1), null);
+  }
+  // To the first version, symbols were a passphrase like any other.
+  assert.equal(bytesToHex(passwordBytes('----', KDF_IDS.ARGON2ID_V1)), '2d2d2d2d');
+  assert.throws(() => passwordBytes(TYPED, 0x03), RangeError);
 });
 
 test('vendored Argon2id reproduces the RFC 9106 section 5.3 test vector', () => {

@@ -6,18 +6,22 @@
  *   for (let i = 0; i < session.count; i += 1) showQr(await session.frameText(i));
  *   session.dispose();
  *
- * The passphrase must already be normalised (see passphrase.js). It is used
- * once to derive the key and then dropped; the session keeps only a
- * non-extractable CryptoKey and a 4-byte nonce mask derived from it.
+ * The passphrase may be typed in any form: case and symbols are ignored, here
+ * as on the receiving side. It is used once to derive the key and then
+ * dropped; the session keeps only a non-extractable CryptoKey and a 4-byte
+ * nonce mask derived from it.
+ *
+ * A weak passphrase is refused unless `allowWeakPassphrase` is set, which the
+ * interface does only after the operator has confirmed that they know the risk.
  */
 
 import { deriveIvPrefix, deriveNonceMask, buildIv, seal, sha256 } from './cipher.js';
 import { buildFrame, buildHeader, encodeFrameText, nonceForIndex, SALT_LEN } from './frame.js';
-import { deriveKeyBytes, importAesKey } from './kdf.js';
+import { deriveKeyBytes, importAesKey, passwordBytes } from './kdf.js';
 import { encodeData, encodeManifest, encodeName, KIND, manifestPlaintextLength } from './message.js';
 import { estimateStrength } from './passphrase.js';
 import { frameCapacity, planTransfer, MIN_CHUNK_BYTES } from '../qr/capacity.js';
-import { bytesToHex, randomBytes, utf8Encode, wipe } from '../util/bytes.js';
+import { bytesToHex, randomBytes, wipe } from '../util/bytes.js';
 
 const CACHE_ENTRIES = 8;
 
@@ -30,13 +34,16 @@ export class WeakPassphraseError extends Error {
 }
 
 export class SenderSession {
-  static async create({ kind, name, bytes, passphrase, version, ecc }) {
+  static async create({ kind, name, bytes, passphrase, version, ecc, allowWeakPassphrase = false }) {
     if (kind !== KIND.TEXT && kind !== KIND.FILE) throw new TypeError('bad content kind');
     if (!(bytes instanceof Uint8Array) || bytes.length === 0) throw new TypeError('content is empty');
-    if (typeof passphrase !== 'string' || passphrase.length === 0) throw new TypeError('passphrase is required');
-    // The interface refuses weak passphrases. The protocol refuses them too,
-    // so that a mistake in the interface can never send under one.
-    if (!estimateStrength(passphrase).acceptable) throw new WeakPassphraseError();
+    if (typeof passphrase !== 'string') throw new TypeError('passphrase is required');
+    // One function turns the typed passphrase into what the KDF derives from, here and on the receiving side.
+    const password = passwordBytes(passphrase);
+    if (!password) throw new TypeError('passphrase is required');
+    // The interface warns about a weak passphrase and asks for confirmation.
+    // Here that decision is enforced, so that no caller can forget to make it.
+    if (!allowWeakPassphrase && !estimateStrength(passphrase).acceptable) throw new WeakPassphraseError();
     const capacity = frameCapacity(version, ecc);
     const nameBytes =
       kind === KIND.FILE
@@ -45,7 +52,6 @@ export class SenderSession {
     const plan = planTransfer(bytes.length, capacity, nameBytes.length);
 
     const salt = randomBytes(SALT_LEN);
-    const password = utf8Encode(passphrase);
     let rawKey;
     try {
       rawKey = await deriveKeyBytes(password, salt);

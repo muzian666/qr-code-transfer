@@ -1,12 +1,13 @@
 /**
- * Shared passphrase ("口令"): normalisation, generation and strength policy.
+ * Shared passphrase ("口令"): normalisation, generation and strength estimate.
  *
  * The passphrase is the only secret in the system. Everything else in a QR
  * code is public, so an attacker who photographs the screen is limited to
- * guessing passphrases offline against Argon2id. The policy on the sending
- * side refuses passphrases that would not survive that. The default is a
- * freshly generated one-time code for every transfer, so a captured frame is
- * worthless for any other transfer.
+ * guessing passphrases offline against Argon2id. The interface warns about a
+ * passphrase that would not survive that, and asks for confirmation before
+ * sending under one, but it does not refuse it: the operator decides. The
+ * default is a freshly generated one-time code for every transfer, so a
+ * captured frame is worthless for any other transfer.
  *
  * The strength estimate is a heuristic. It cannot recognise a dictionary word
  * or a name, so the interface always offers the random generator.
@@ -14,25 +15,30 @@
 
 import { fillRandom } from '../util/bytes.js';
 
-export const MIN_LENGTH = 8;
 /**
- * Floor for the estimated entropy. With Argon2id at roughly a fifth of a
- * second per guess, 48 bits is thousands of core-years, and the generator's
- * one-time code (79 bits) is far above it.
+ * Below this many letters and digits, and under this estimated entropy, the
+ * interface asks for confirmation before a transfer starts. With Argon2id at
+ * roughly a fifth of a second per guess, 48 bits is thousands of core-years,
+ * and the generator's one-time code (79 bits) is far above it.
  */
+export const MIN_LENGTH = 8;
 export const MIN_BITS = 48;
+
+/** What the interface says about an input that has no letter and no digit in it. */
+export const SYMBOLS_ONLY_ISSUE = '口令至少要有一个字母或数字：空格和符号都会被忽略';
 
 /** 31 symbols that are hard to misread or mistype: no 0, 1, I, L, O. */
 const GENERATED_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 const GENERATED_GROUPS = 4;
 const GENERATED_GROUP_LENGTH = 4;
-const GENERATED_PATTERN = /^[A-HJ-NP-Z2-9]{4}(?:-[A-HJ-NP-Z2-9]{4}){3}$/;
+// With or without the dashes, since both are the same passphrase.
+const GENERATED_PATTERN = /^[A-HJ-NP-Z2-9]{4}(?:-?[A-HJ-NP-Z2-9]{4}){3}$/;
 // Rejection sampling keeps each symbol equally likely.
 const GENERATED_REJECT_FROM = 256 - (256 % GENERATED_ALPHABET.length);
 
 /**
  * Deny-list of the most commonly chosen passphrases. These are values the
- * application REJECTS; none of them is a credential for anything.
+ * application WARNS about; none of them is a credential for anything.
  */
 const COMMON_PASSPHRASES = (
   '123456 password 12345678 qwerty 123456789 12345 1234 111111 1234567 dragon 123123 baseball abc123 ' +
@@ -51,16 +57,31 @@ const COMMON_PASSPHRASES = (
 ).split(' ');
 
 function isCommon(passphrase) {
-  const lower = passphrase.toLowerCase();
-  return COMMON_PASSPHRASES.includes(lower);
+  return COMMON_PASSPHRASES.includes(passphrase.toLowerCase());
 }
 
 /**
- * Canonical form used on both ends before UTF-8 encoding: NFKC then trim.
- * NFKC folds the full-width letters and digits a Chinese IME can produce, so
- * full-width input typed on one device matches the same text typed on the other.
+ * Canonical form used on both ends before UTF-8 encoding: NFKC, upper case,
+ * then every character that is not a letter or a digit is dropped. So a
+ * one-time code can be typed in either case, with or without its dashes, and
+ * the full-width letters and digits a Chinese IME can produce match too.
+ *
+ * Case and symbols therefore carry no secrecy: a passphrase has exactly one
+ * canonical form, and its strength is estimated on that.
+ * @param {string} input
+ * @returns {string}
  */
 export function normalizePassphrase(input) {
+  return input.normalize('NFKC').toUpperCase().replace(/[^\p{L}\p{N}]/gu, '');
+}
+
+/**
+ * The form the first version of the protocol derived its keys from: NFKC and
+ * trim, nothing else. Frames that were made with it are still received.
+ * @param {string} input
+ * @returns {string}
+ */
+export function normalizePassphraseLegacy(input) {
   return input.normalize('NFKC').trim();
 }
 
@@ -126,34 +147,44 @@ function discountedLength(passphrase) {
 }
 
 function estimateBits(passphrase) {
-  if (isGeneratedPassphrase(passphrase)) {
-    return GENERATED_GROUPS * GENERATED_GROUP_LENGTH * Math.log2(GENERATED_ALPHABET.length);
+  const length = discountedLength(passphrase);
+  // A one-time code has 16 symbols without any structure. A string of 16
+  // symbols from the same alphabet that does have structure ("AAAA...", or
+  // one block repeated) is something a person typed, and is rated as such.
+  if (isGeneratedPassphrase(passphrase) && length === GENERATED_GROUPS * GENERATED_GROUP_LENGTH) {
+    return length * Math.log2(GENERATED_ALPHABET.length);
   }
+  // The canonical form has no lower case and no symbols, and neither can add
+  // secrecy to a passphrase that ignores them.
   let pool = 0;
-  if (/[a-z]/.test(passphrase)) pool += 26;
   if (/[A-Z]/.test(passphrase)) pool += 26;
   if (/[0-9]/.test(passphrase)) pool += 10;
   if (/[^A-Za-z0-9]/u.test(passphrase)) pool += 33;
-  return discountedLength(passphrase) * Math.log2(Math.max(pool, 2));
+  return length * Math.log2(Math.max(pool, 2));
 }
 
 const LABELS = ['未设置', '弱', '一般', '强', '极强'];
 
 /**
+ * Estimates the strength of a passphrase, typed in any form.
  * Returns { bits, score (0-4), label, acceptable, issue }.
- * `issue` is a human-readable reason when the passphrase is not acceptable.
+ * `issue` is what the interface shows when the passphrase is weak; the
+ * transfer then only waits for the operator's confirmation.
  */
-export function estimateStrength(passphrase) {
-  if (!passphrase) return { bits: 0, score: 0, label: LABELS[0], acceptable: false, issue: '请设置口令' };
+export function estimateStrength(input) {
+  const passphrase = normalizePassphrase(input);
+  if (!passphrase) {
+    return { bits: 0, score: 0, label: LABELS[0], acceptable: false, issue: input.trim() ? SYMBOLS_ONLY_ISSUE : '请设置口令' };
+  }
   const bits = estimateBits(passphrase);
   const score = bits < 36 ? 1 : bits < 60 ? 2 : bits < 75 ? 3 : 4;
   let issue = null;
   if (Array.from(passphrase).length < MIN_LENGTH) {
-    issue = '口令至少需要 ' + MIN_LENGTH + ' 个字符';
+    issue = `口令偏短：不到 ${MIN_LENGTH} 个字母或数字，容易被人猜到`;
   } else if (isCommon(passphrase)) {
     issue = '这个口令太常见，很容易被猜到';
   } else if (bits < MIN_BITS) {
-    issue = '口令强度不足（估算约 ' + Math.round(bits) + ' 位），请加长或点击「生成」';
+    issue = `口令偏弱（估算约 ${Math.round(bits)} 位），建议加长或点击「生成」`;
   }
   return { bits, score, label: LABELS[score], acceptable: issue === null, issue };
 }

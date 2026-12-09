@@ -1,0 +1,15 @@
+{
+  "name": "qr-code-transfer",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Air-gapped text and file transfer over encrypted QR codes, for regulated trading environments.",
+  "type": "module",
+  "engines": {
+    "node": ">=20.19.0"
+  },
+  "scripts": {
+    "test": "node --test",
+    "test:qr": "node --test tests/qr.e2e.test.js",
+    "verify:vendor": "node tools/verify-vendor.mjs"
+  }
+}

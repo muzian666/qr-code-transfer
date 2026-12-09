@@ -1,0 +1,350 @@
+/**
+ * The page document, the shell and the sending side, driven the way a user
+ * drives them. The receiving side is in receive.test.js.
+ */
+
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
+
+import { ReceiverSession } from '../web/assets/js/protocol/receiver.js';
+import { utf8Decode } from '../web/assets/js/util/bytes.js';
+import { StandInEvent } from './helpers/stand-ins.js';
+import {
+  blur,
+  click,
+  finishSending,
+  fingerprintOf,
+  FRAME_INTERVAL_MS,
+  GENERATED,
+  headerButton,
+  openDevice,
+  sendText,
+  sha256Hex,
+  signature,
+  space,
+  squeezed,
+  textIn,
+  type,
+  waitFor,
+} from './helpers/drive.js';
+
+const encode = (text) => new TextEncoder().encode(text);
+
+/** Whether the page would ask before being left. */
+function asksBeforeLeaving(window) {
+  const event = new StandInEvent('beforeunload', { cancelable: true });
+  window.dispatchEvent(event);
+  return event.defaultPrevented;
+}
+
+test('the page document gives the application exactly what it binds to', (t) => {
+  const { document, environment } = openDevice();
+  t.after(() => environment.dispose());
+
+  for (const id of ['topbar', 'statusline', 'main', 'layer-root', 'toast-root', 'btn-home', 'btn-staging', 'btn-settings', 'btn-wipe', 'staging-count']) {
+    assert.equal(document.querySelectorAll(`#${id}`).length, 1, `#${id} appears exactly once`);
+  }
+  assert.equal(document.getElementById('btn-home').localName, 'button', 'going home must not reload the page');
+  assert.equal(document.getElementById('main').getAttribute('tabindex'), '-1');
+  assert.equal(document.documentElement.lang, 'zh-CN');
+  assert.ok(squeezed(document.querySelector('title')).length > 0);
+
+  const scripts = [...document.querySelectorAll('script')];
+  assert.deepEqual(
+    scripts.map((script) => [script.getAttribute('src'), script.getAttribute('type'), script.hasAttribute('defer'), squeezed(script)]),
+    [
+      ['./vendor/jsQR.js', null, true, ''],
+      ['./assets/js/app.js', 'module', false, ''],
+    ],
+    'two scripts, both from this origin, the decoder first, nothing inline',
+  );
+  for (const element of document.querySelectorAll('*')) {
+    for (const name of element._attributes.keys()) {
+      assert.ok(!/^on/i.test(name), `no event handler attributes (${name})`);
+    }
+    for (const attribute of ['src', 'href']) {
+      const value = element.getAttribute(attribute);
+      if (value !== null) assert.ok(value.startsWith('./'), `${attribute}="${value}" is relative, so it cannot leave this origin`);
+    }
+  }
+  assert.equal(document.querySelectorAll('iframe, form, object, embed, base').length, 0, 'nothing that could load or submit elsewhere');
+
+  const policy = document.querySelector('meta[http-equiv="Content-Security-Policy"]').getAttribute('content');
+  for (const required of ["default-src 'none'", "script-src 'self'", "connect-src 'none'", "base-uri 'none'", "form-action 'none'"]) {
+    assert.ok(policy.includes(required), `the policy has ${required}`);
+  }
+  assert.ok(!policy.includes('unsafe'), 'the policy has nothing unsafe');
+  assert.ok(document.querySelector('meta[http-equiv="Cache-Control"]').getAttribute('content').includes('no-store'));
+});
+
+test('the shell starts on the home view and moves between the directions', (t) => {
+  const device = openDevice();
+  t.after(() => device.environment.dispose());
+  const { app, document } = device;
+
+  const main = document.getElementById('main');
+  assert.equal(squeezed(main.querySelector('h1')), '把信息带进隔离的电脑');
+  assert.equal(document.querySelectorAll('#statusline .statusline__item').length, 3);
+  for (const name of ['staging-icon', 'settings-icon', 'wipe-icon']) assert.equal(document.getElementById(name).childElementCount, 1);
+  assert.ok(document.getElementById('staging-count').hidden, 'no badge while nothing is staged');
+  assert.equal(document.querySelectorAll('.toast').length, 0);
+
+  click(main.querySelector('.choice'));
+  assert.equal(squeezed(main.querySelector('h1')), '发送');
+  assert.ok(main.querySelector('textarea'), 'the message box is there at once');
+  assert.equal(main.querySelector('.seg__item[aria-pressed=true]'), main.querySelector('.seg__item'), 'text is the selected kind');
+  click(main.querySelector('.btn--back'));
+  assert.equal(squeezed(main.querySelector('h1')), '把信息带进隔离的电脑');
+
+  click(main.querySelectorAll('.choice')[1]);
+  assert.equal(squeezed(main.querySelector('h1')), '接收');
+  headerButton(document, 'btn-home');
+  assert.equal(squeezed(main.querySelector('h1')), '把信息带进隔离的电脑');
+  assert.equal(main.childElementCount, 1, 'one view at a time');
+  assert.equal(app.hasWork(), false);
+  assert.equal(app.busy, false);
+});
+
+test('wipe with nothing to destroy says so instead of asking', (t) => {
+  const device = openDevice();
+  t.after(() => device.environment.dispose());
+  const { document } = device;
+  headerButton(document, 'btn-wipe');
+  assert.equal(document.querySelectorAll('.dialog').length, 0, 'no confirmation');
+  assert.ok(squeezed(document.querySelector('.toast')).includes('没有需要清空的内容'));
+});
+
+test('typed content counts as content until it is sent, left or wiped', async (t) => {
+  const device = openDevice();
+  t.after(() => device.environment.dispose());
+  const { app, document, window } = device;
+  assert.equal(asksBeforeLeaving(window), false, 'nothing to lose on an empty page');
+
+  click(document.querySelector('#main .choice'));
+  const area = document.querySelector('#main textarea');
+  type(area, 'a draft that must not be lost without a word');
+  assert.equal(app.hasContent(), true);
+  assert.equal(asksBeforeLeaving(window), true, 'leaving now would lose the draft');
+
+  // Cancelling keeps it.
+  headerButton(document, 'btn-wipe');
+  click(document.querySelector('#layer-root .dialog .dialog__actions button'));
+  assert.equal(document.querySelector('.dialog'), null);
+  assert.equal(area.value, 'a draft that must not be lost without a word');
+  assert.equal(app.hasContent(), true);
+
+  // Confirming destroys it, and the page goes back to the start.
+  headerButton(document, 'btn-wipe');
+  click(document.querySelector('#layer-root .dialog .btn--danger'));
+  await waitFor(() => !area.isConnected, 'the wipe');
+  assert.equal(area.value, '', 'the draft is gone from the page');
+  assert.equal(squeezed(document.querySelector('#main h1')), '把信息带进隔离的电脑');
+  assert.equal(app.hasContent(), false);
+  assert.equal(asksBeforeLeaving(window), false);
+  assert.ok(squeezed(document.querySelector('.toast')).includes('已清空全部内容'));
+
+  // Leaving the view drops the draft without asking twice.
+  click(document.querySelector('#main .choice'));
+  type(document.querySelector('#main textarea'), 'another draft');
+  click(document.querySelector('#main .btn--back'));
+  assert.equal(app.hasContent(), false);
+});
+
+test('a short message is one code, and the screen shows what to check and what to type', async (t) => {
+  const device = openDevice();
+  t.after(() => device.environment.dispose());
+  const { app, document } = device;
+  const message = '接收地址: bc1qxy2gdyedcjh09qwe\n金额: 0.042 BTC';
+  const bytes = encode(message);
+
+  const { passphrase, frames, fingerprint, screen } = await sendText(device, message);
+  assert.equal(frames.length, 1, 'a short message fits in one code');
+  const digest = sha256Hex(bytes);
+  assert.equal(fingerprint, fingerprintOf(digest));
+  assert.equal(screen.title, '正在发送文本消息');
+  assert.equal(screen.note, '校验码·接收端可选核对');
+  assert.equal(screen.counter, '共1帧');
+
+  // The passphrase is hidden until asked for, and hidden again when the window loses focus.
+  const shown = document.querySelector('.passrow .fingerprint');
+  assert.ok(!squeezed(shown).includes(passphrase), 'the passphrase is masked');
+  click(document.querySelector('.passrow button'));
+  assert.equal(squeezed(shown), passphrase);
+  blur(window);
+  assert.ok(!squeezed(shown).includes(passphrase), 'masked again on blur');
+  // The full hash is hidden as well: the check is made against the other screen.
+  assert.ok(document.querySelector('.stage .hash').hidden);
+  click(document.querySelector('.stage__foot .btn--ghost'));
+  assert.equal(squeezed(document.querySelector('.stage .hash')), digest);
+  assert.ok(document.querySelector('.stage__paused').hidden, 'nothing pauses a single frame');
+  assert.ok(document.querySelector('.stage__controls button').hidden, 'so there is no pause control');
+  assert.ok(document.querySelector('.stage__warn').hidden, 'and the screen has enough pixels');
+
+  assert.equal(app.busy, true, 'an idle wipe must not interrupt a transfer');
+  assert.equal(app.hasWork(), true, 'leaving the page now would lose the transfer');
+
+  // An independent reader makes sure the code on the screen really carries the message.
+  const reader = new ReceiverSession();
+  reader.setPassphrase(passphrase);
+  assert.deepEqual((await reader.ingestText(frames[0].text)).bytes, bytes);
+  reader.dispose();
+
+  const canvases = [...document.querySelectorAll('.stage__canvas')];
+  click(document.querySelector('.stage__controls .btn--danger'));
+  assert.equal(document.querySelector('.stage'), null);
+  assert.equal(squeezed(document.querySelector('#main h1')), '把信息带进隔离的电脑');
+  assert.equal(app.busy, false);
+  assert.equal(app.hasWork(), false);
+  assert.ok(canvases.every((canvas) => canvas.width === 0 && canvas.height === 0), 'the codes shown are dropped with the screen');
+  assert.ok(squeezed(document.querySelector('.toast')).includes('传输已结束'));
+});
+
+test('a long message cycles through several codes, and pauses on request', async (t) => {
+  const device = openDevice();
+  t.after(() => device.environment.dispose());
+  const { document, window } = device;
+  const message = '隔离网络中的转账说明，请逐字核对。'.repeat(60);
+  const bytes = encode(message);
+
+  const { passphrase, planned, frames } = await sendText(device, message);
+  assert.ok(planned > 3, `several codes (${planned})`);
+  assert.equal(frames.length, planned);
+  assert.equal(new Set(frames.map((frame) => frame.text)).size, planned, 'every code is different');
+  assert.ok(squeezed(document.querySelector('.stage__counter')).includes(`/${planned}帧`));
+
+  // Pause: no code is shown and nothing is drawn; continue: the codes go on.
+  const canvases = [...document.querySelectorAll('.stage__canvas')];
+  const pause = document.querySelector('.stage__controls button');
+  const visibleCode = () => document.querySelector('.stage__canvas:not([hidden])');
+  let marks = canvases.map(signature);
+  const changed = () =>
+    waitFor(() => canvases.some((canvas, i) => signature(canvas) !== marks[i]) && visibleCode(), 'the codes to change again');
+  click(pause);
+  assert.equal(document.querySelector('.stage__paused').hidden, false);
+  assert.equal(visibleCode(), null, 'no code stays on the screen while paused');
+  marks = canvases.map(signature);
+  await sleep(FRAME_INTERVAL_MS * 20);
+  assert.deepEqual(canvases.map(signature), marks, 'nothing is drawn while paused');
+  click(pause);
+  assert.equal(document.querySelector('.stage__paused').hidden, true);
+  await changed();
+
+  // The space bar pauses and resumes, but only when no control has the focus.
+  space(document);
+  assert.equal(document.querySelector('.stage__paused').hidden, false);
+  space(document);
+  assert.equal(document.querySelector('.stage__paused').hidden, true);
+  await changed();
+  marks = canvases.map(signature);
+  pause.focus();
+  pause.dispatchEvent(new StandInEvent('keydown', { key: ' ', code: 'Space', bubbles: true, cancelable: true }));
+  assert.equal(document.querySelector('.stage__paused').hidden, true, 'a focused control keeps the space bar for itself');
+
+  // Every frame decodes, and a reader reassembles the message from them in any order.
+  const reader = new ReceiverSession();
+  reader.setPassphrase(passphrase);
+  let item = null;
+  for (const frame of [...frames].reverse()) item = (await reader.ingestText(frame.text)) ?? item;
+  assert.equal(utf8Decode(item.bytes), message);
+  reader.dispose();
+
+  // On the way out of the page, nothing stays.
+  window.dispatchEvent(new StandInEvent('pagehide'));
+  assert.equal(document.querySelector('.stage'), null);
+  assert.equal(document.getElementById('main').childElementCount, 0);
+});
+
+test('a file can be dropped, named, sized and sent', async (t) => {
+  const device = openDevice();
+  t.after(() => device.environment.dispose());
+  const { document } = device;
+  const bytes = new Uint8Array(3000).map((_, i) => (i * 7 + 3) % 251);
+  const file = new File([bytes], '钱包地址 备份.txt', { type: 'text/plain' });
+
+  click(document.querySelector('#main .choice'));
+  const view = document.querySelector('#main .view');
+  const [textTab, fileTab] = view.querySelectorAll('.seg__item');
+  click(fileTab);
+  assert.equal(view.querySelector('textarea'), null, 'the message box gives way to the file picker');
+  const zone = view.querySelector('.dropzone');
+  zone.dispatchEvent(new StandInEvent('dragover', { bubbles: true, cancelable: true }));
+  assert.ok(zone.classList.contains('dropzone--over'));
+  zone.dispatchEvent(new StandInEvent('dragleave', { bubbles: true, cancelable: true }));
+  assert.ok(!zone.classList.contains('dropzone--over'));
+  zone.dispatchEvent(new StandInEvent('drop', { bubbles: true, cancelable: true, dataTransfer: { files: [file] } }));
+  await waitFor(() => textIn(view.querySelector('.file-summary')).includes('钱包地址备份.txt'), 'the picked file to be shown');
+
+  const summary = view.querySelector('.file-summary');
+  assert.ok(squeezed(summary).includes('2.93KB'), squeezed(summary));
+  const digest = sha256Hex(bytes);
+  assert.ok(squeezed(summary).includes(fingerprintOf(digest)), 'the checksum is shown with the file');
+  assert.equal(view.querySelector('input[type=file]').isConnected, true, 'the hidden picker sits in the page');
+  // Switching to text and back keeps the file.
+  click(textTab);
+  assert.ok(view.querySelector('textarea'));
+  click(fileTab);
+  assert.ok(textIn(view.querySelector('.file-summary')).includes('钱包地址备份.txt'), 'the file is still picked');
+
+  click(view.querySelector('.btn--block'));
+  const { frames, fingerprint, screen } = await finishSending(device);
+  assert.equal(frames.length, 6);
+  assert.equal(screen.title, '正在发送钱包地址备份.txt');
+  assert.equal(screen.note, '校验码·接收端需核对');
+  assert.equal(fingerprint, fingerprintOf(digest));
+});
+
+test('a file that is too large is refused before it is read', async (t) => {
+  const device = openDevice();
+  t.after(() => device.environment.dispose());
+  const { document } = device;
+  click(document.querySelector('#main .choice'));
+  const view = document.querySelector('#main .view');
+  const [textTab, fileTab] = view.querySelectorAll('.seg__item');
+  click(fileTab);
+  const tooBig = { name: 'huge.iso', size: 65 * 1024 * 1024, arrayBuffer: async () => { throw new Error('must not be read'); } };
+  view.querySelector('.dropzone').dispatchEvent(new StandInEvent('drop', { bubbles: true, cancelable: true, dataTransfer: { files: [tooBig] } }));
+  await waitFor(() => textIn(view.querySelector('.field-issue')).includes('文件过大'), 'the size complaint');
+  assert.equal(view.querySelector('.btn--block').disabled, true);
+  click(textTab);
+  assert.equal(textIn(view.querySelector('.field-issue')), '', 'the complaint belongs to the file, not to the text');
+});
+
+test('a weak passphrase keeps the transfer from starting', (t) => {
+  const device = openDevice();
+  t.after(() => device.environment.dispose());
+  const { document } = device;
+  click(document.querySelector('#main .choice'));
+  const view = document.querySelector('#main .view');
+  type(view.querySelector('textarea'), 'a message');
+  const input = view.querySelector('input[type=password]');
+  const generated = input.value;
+  assert.match(generated, GENERATED);
+  const start = view.querySelector('.btn--block');
+  const [eye, regenerate] = view.querySelectorAll('.passfield__row button');
+
+  // Typing a weak passphrase disables the transfer at once.
+  const complaint = view.querySelector('.passfield .field-issue');
+  type(input, 'password');
+  assert.equal(start.disabled, true, 'a common word is not accepted');
+  assert.ok(squeezed(complaint).includes('太常见'), squeezed(complaint));
+  type(input, 'abc');
+  assert.equal(start.disabled, true, 'too short');
+  assert.ok(squeezed(complaint).includes('至少需要'), squeezed(complaint));
+  // A freshly generated one enables it again, without typing anything else.
+  click(regenerate);
+  assert.match(input.value, GENERATED);
+  assert.notEqual(input.value, generated, 'a fresh one-time passphrase each time');
+  assert.equal(start.disabled, false);
+  assert.equal(squeezed(complaint), '');
+
+  // A generated passphrase is shown, so the operator can read it off; the
+  // field hides it again when the window loses focus, and shows it only on request.
+  assert.equal(input.type, 'text');
+  blur(device.window);
+  assert.equal(input.type, 'password');
+  click(eye);
+  assert.equal(input.type, 'text');
+  blur(device.window);
+  assert.equal(input.type, 'password');
+});

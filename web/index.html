@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <meta name="color-scheme" content="light dark">
+  <title>隔网传码 · 加密二维码传输</title>
+  <meta name="description" content="在隔离网络与外界之间，用一次性口令加密的二维码传递文本和文件。数据只存在于内存，刷新即销毁。">
+  <!-- Defence in depth when the page is hosted without the bundled server. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src blob:; connect-src 'none'; font-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+  <meta http-equiv="Cache-Control" content="no-store">
+  <meta http-equiv="Pragma" content="no-cache">
+  <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./assets/css/app.css">
+</head>
+<body>
+  <header class="topbar" id="topbar">
+    <!-- A button, not a link: reloading the page destroys everything in it. -->
+    <button class="brand" id="btn-home" type="button" title="返回首页（不会刷新页面）" aria-label="隔网传码，返回首页">
+      <svg class="brand__mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false">
+        <rect width="32" height="32" rx="7" fill="#4cc2a8"/>
+        <path fill="#0c1118" fill-rule="evenodd" d="M6 6h8v8H6zm2 2v4h4V8zm10-2h8v8h-8zm2 2v4h4V8zM6 18h8v8H6zm2 2v4h4v-4zm10-2h3v3h-3zm5 0h3v3h-3zm-5 5h3v3h-3zm5 0h3v3h-3z"/>
+      </svg>
+      <span class="brand__text">
+        <span class="brand__name">隔网传码</span>
+        <span class="brand__tag">QR TRANSFER</span>
+      </span>
+    </button>
+    <nav class="topbar__actions" aria-label="全局操作">
+      <button class="topbtn" id="btn-staging" type="button" title="暂留区：已接收、可继续转发的内容">
+        <span id="staging-icon"></span><span class="topbtn__label">暂留区</span><span class="badge" id="staging-count" hidden>0</span>
+      </button>
+      <button class="topbtn" id="btn-settings" type="button" title="设置">
+        <span id="settings-icon"></span><span class="topbtn__label">设置</span>
+      </button>
+      <button class="topbtn topbtn--danger" id="btn-wipe" type="button" title="立即销毁页面内的全部内容">
+        <span id="wipe-icon"></span><span class="topbtn__label">清空</span>
+      </button>
+    </nav>
+  </header>
+
+  <div class="statusline" id="statusline"></div>
+
+  <main class="main" id="main" tabindex="-1"></main>
+
+  <div id="layer-root"></div>
+  <div class="toasts" id="toast-root" aria-live="polite" aria-atomic="false"></div>
+
+  <script src="./vendor/jsQR.js" defer></script>
+  <script type="module" src="./assets/js/app.js"></script>
+</body>
+</html>

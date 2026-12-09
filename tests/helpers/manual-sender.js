@@ -1,0 +1,72 @@
+/**
+ * A second, deliberately simple implementation of the sender, built directly
+ * on the protocol primitives. The tests use it to check that ReceiverSession
+ * interoperates with more than SenderSession, and to forge transfers that a
+ * real sender would never produce.
+ */
+
+import { buildIv, deriveIvPrefix, deriveNonceMask, seal, sha256 } from '../../web/assets/js/protocol/cipher.js';
+import { buildFrame, buildHeader, encodeFrameText, nonceForIndex } from '../../web/assets/js/protocol/frame.js';
+import { deriveKeyBytes, importAesKey } from '../../web/assets/js/protocol/kdf.js';
+import { KIND, dataPlaintextLength, encodeData, encodeManifest, encodeName, manifestPlaintextLength } from '../../web/assets/js/protocol/message.js';
+import { frameCapacity, planTransfer } from '../../web/assets/js/qr/capacity.js';
+import { bytesToHex, hexToBytes, randomBytes, utf8Encode } from '../../web/assets/js/util/bytes.js';
+
+const DEFAULT_SALT = '000102030405060708090a0b0c0d0e0f';
+
+export async function manualFrames({
+  kind = KIND.TEXT,
+  name = '',
+  bytes,
+  passphrase,
+  version = 20,
+  ecc = 'M',
+  saltHex = DEFAULT_SALT,
+  // Forging options:
+  hashBytes, // replaces the real content hash
+  declaredSize, // replaces the real content size
+  corruptChunkAt, // index of a data frame whose chunk is altered after hashing
+  padFill, // byte the padding is filled with, where a real sender puts zeros
+}) {
+  const capacity = frameCapacity(version, ecc);
+  const salt = hexToBytes(saltHex);
+  const nameBytes = kind === KIND.FILE ? encodeName(name, 200) : new Uint8Array(0);
+  const plan = planTransfer(bytes.length, capacity, nameBytes.length);
+  const rawKey = await deriveKeyBytes(utf8Encode(passphrase), salt);
+  const key = await importAesKey(rawKey, 'encrypt');
+  const ivPrefix = await deriveIvPrefix(salt);
+  const nonceMask = await deriveNonceMask(key, ivPrefix);
+  const hash = hashBytes ?? (await sha256(bytes));
+
+  const frames = [];
+  for (let index = 0; index < plan.count; index += 1) {
+    let plain;
+    let fieldsEnd;
+    if (index === 0) {
+      plain = encodeManifest({
+        count: plan.count,
+        kind,
+        nameBytes,
+        size: declaredSize ?? bytes.length,
+        hash,
+        lead: bytes.subarray(0, plan.chunkSize),
+        plaintextLength: capacity.plaintextBytes,
+      });
+      fieldsEnd = manifestPlaintextLength(nameBytes.length, plan.chunkSize);
+    } else {
+      const start = index * plan.chunkSize;
+      const chunk = bytes.slice(start, Math.min(bytes.length, start + plan.chunkSize));
+      if (corruptChunkAt === index) chunk[0] ^= 0xff;
+      plain = encodeData({ index, count: plan.count, chunk, plaintextLength: capacity.plaintextBytes });
+      fieldsEnd = dataPlaintextLength(chunk.length);
+    }
+    if (padFill !== undefined) plain.fill(padFill, fieldsEnd);
+    const nonce = nonceForIndex(index, nonceMask);
+    const header = buildHeader(salt, nonce);
+    const cipher = await seal(key, buildIv(ivPrefix, nonce), header, plain);
+    frames.push(encodeFrameText(buildFrame(header, cipher, capacity.frameBytes)));
+  }
+  return { frames, saltHex, hashHex: bytesToHex(hash), plan, nonceMask };
+}
+
+export { DEFAULT_SALT, KIND, randomBytes };

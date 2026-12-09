@@ -1,0 +1,12 @@
+# Local tooling state
+.mimosa/
+
+# Build output
+/dist/
+
+# Dependencies and caches
+node_modules/
+
+# OS and editor noise
+.DS_Store
+*.log

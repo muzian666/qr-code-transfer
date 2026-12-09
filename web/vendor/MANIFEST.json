@@ -1,0 +1,47 @@
+{
+  "about": "Third-party code vendored under web/vendor so the page runs offline with no CDN and no build step. Every file is an unmodified copy from the npm package named in `package`. `npmShasum` and `npmIntegrity` are the registry's values for the tarball it was taken from. Check everything with: npm run verify:vendor",
+  "packages": [
+    {
+      "package": "qrcode-generator",
+      "version": "2.0.4",
+      "license": "MIT",
+      "upstream": "https://github.com/kazuhikoarase/qrcode-generator",
+      "npmShasum": "e8b3f30922577eba52078aa9c0d5a2a74fe1fd94",
+      "npmIntegrity": "sha512-mZSiP6RnbHl4xL2Ap5HfkjLnmxfKcPWpWe/c+5XxCuetEenqmNFf1FH/ftXPCtFG5/TDobjsjz6sSNL0Sr8Z9g==",
+      "files": [
+        { "path": "qrcode.mjs", "from": "dist/qrcode.mjs", "bytes": 51907, "sha256": "ea91d7118a5395289170da848b7c6758b996163bfbccf312591ab65a4911b7c0" },
+        { "path": "LICENSE.qrcode-generator.txt", "from": "LICENSE (upstream repository)", "bytes": 1071, "sha256": "3a850fa5f08101db6f40676c2786e10bd2cd5fff7b12ffdf1e0c434d4e49d90c" }
+      ]
+    },
+    {
+      "package": "jsqr",
+      "version": "1.4.0",
+      "license": "Apache-2.0",
+      "upstream": "https://github.com/cozmo/jsQR",
+      "npmShasum": "8efb8d0a7cc6863cb6d95116b9069123ce9eb2d1",
+      "npmIntegrity": "sha512-dxLob7q65Xg2DvstYkRpkYtmKm2sPJ9oFhrhmudT1dZvNFFTlroai3AWSpLey/w5vMcLBXRgOJsbXpdN9HzU/A==",
+      "files": [
+        { "path": "jsQR.js", "from": "dist/jsQR.js", "bytes": 256885, "sha256": "bc40c8a15196236b2314db0856f72ca0b49980cd5413b8c852a7349f5fee0859" },
+        { "path": "LICENSE.jsQR.txt", "from": "LICENSE", "bytes": 11358, "sha256": "c6596eb7be8581c18be736c846fb9173b69eccf6ef94c5135893ec56bd92ba08" }
+      ]
+    },
+    {
+      "package": "@noble/hashes",
+      "version": "2.5.0",
+      "license": "MIT",
+      "upstream": "https://github.com/paulmillr/noble-hashes",
+      "npmShasum": "c427384e9fd0a766ae8861c7576efeb565dc75a2",
+      "npmIntegrity": "sha512-SJV8dKyHXdSX3YveupF9LGoP5fzCZVsB0uC9m30zc0b3/K6yElQq4VKAaCnw06yr2/sznoE7FrBBFRVtiUi7nA==",
+      "note": "Only the six files Argon2id needs are vendored. The project's Cure53 audit (2022) did not cover the argon2 module; it is checked against the RFC 9106 test vector in tests/kdf.test.js.",
+      "files": [
+        { "path": "noble/argon2.js", "from": "argon2.js", "bytes": 36331, "sha256": "571efbae4b89c5c5ce644fd5baa68e46e216bd072075febde2e5143fadbe0206" },
+        { "path": "noble/blake2.js", "from": "blake2.js", "bytes": 35097, "sha256": "a522dd81e452c1c69c589832fb5d59c15bf5139d6f006c85b92cc26dfee9ef39" },
+        { "path": "noble/_blake.js", "from": "_blake.js", "bytes": 2357, "sha256": "c96a6beb67b88468af0382109bad1bd81e1262a59d2bbbec389043c388d29f46" },
+        { "path": "noble/_md.js", "from": "_md.js", "bytes": 11374, "sha256": "42e514786ef8c7f68c07c9c421a3163541106fd1bec17b97ca3237335cce1807" },
+        { "path": "noble/_u64.js", "from": "_u64.js", "bytes": 5012, "sha256": "7d77cd3ac53dff972d8b1287c179a704c073f1699c9b9ecb701bec6d37d29c04" },
+        { "path": "noble/utils.js", "from": "utils.js", "bytes": 35236, "sha256": "5b3845842f4fb7c85cf33eb1071ed1d8db73a7405a72e17223c1d74b6e78f212" },
+        { "path": "LICENSE.noble-hashes.txt", "from": "LICENSE", "bytes": 1110, "sha256": "3239e134eb6e6d64538ca76498c7fcb08a395249dd9d4af9927bf6d0169ee429" }
+      ]
+    }
+  ]
+}

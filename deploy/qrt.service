@@ -1,0 +1,53 @@
+# 隔网传码 (QR Transfer) — local web application
+#
+# Install:
+#   sudo install -D -o root -g root -m 0755 qrt-linux-amd64 /opt/qrt/qrt
+#   sudo install -D -o root -g root -m 0644 qrt.service /etc/systemd/system/qrt.service
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now qrt
+# Then open http://127.0.0.1:8765 in the browser.
+#
+# The service only reads its own embedded files and listens on loopback. The
+# hardening below takes both of those away from it as well, so even a
+# compromised server process has nothing to read and nowhere to connect. It
+# runs as a throwaway user, with no capabilities, under a system call filter.
+
+[Unit]
+Description=QR Code Transfer local web app
+Documentation=https://github.com/muzian666/qr_code_transfer
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/opt/qrt/qrt -addr 127.0.0.1:8765
+Restart=on-failure
+RestartSec=2
+
+NoNewPrivileges=yes
+DynamicUser=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectProc=invisible
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -20,8 +20,8 @@ import (
 	"runtime"
 	"time"
 
-	"github.com/muzian666/qr_code_transfer"
-	"github.com/muzian666/qr_code_transfer/internal/server"
+	"github.com/muzian666/qr-code-transfer"
+	"github.com/muzian666/qr-code-transfer/internal/server"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".

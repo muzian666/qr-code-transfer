@@ -14,7 +14,7 @@
 
 [Unit]
 Description=QR Code Transfer local web app
-Documentation=https://github.com/muzian666/qr_code_transfer
+Documentation=https://github.com/muzian666/qr-code-transfer
 After=network.target
 
 [Service]

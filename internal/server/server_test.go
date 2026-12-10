@@ -10,7 +10,7 @@ import (
 	"testing"
 	"testing/fstest"
 
-	qrt "github.com/muzian666/qr_code_transfer"
+	qrt "github.com/muzian666/qr-code-transfer"
 )
 
 func testFS() fs.FS {

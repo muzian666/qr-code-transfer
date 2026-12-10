@@ -41,8 +41,8 @@
 
 ```bash
 # 1. 在一台联网的机器上构建（需要 Go 1.22 或更高）
-git clone https://github.com/muzian666/qr_code_transfer.git
-cd qr_code_transfer
+git clone https://github.com/muzian666/qr-code-transfer.git
+cd qr-code-transfer
 make linux checksums
 ls dist          # qrt-linux-amd64  qrt-linux-arm64  SHA256SUMS
 

@@ -1,242 +1,248 @@
-# 隔网传码 · QR Transfer
+# QR Transfer (隔网传码)
 
-在**不能联网、也不允许使用 U 盘等存储设备**的电脑上，用屏幕和摄像头把文本或文件带进去：
-一台设备把内容变成一串**加密二维码**，另一台设备用摄像头扫描、输入口令解密。
+<p align="right">
+  <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a>
+</p>
+
+Move text or files onto a computer that **has no network connection and forbids USB drives and every other storage device**, using nothing more than a screen and a camera:
+one device turns the content into a series of **encrypted QR codes**, and the other scans them with its camera and decrypts them with a one-time passphrase.
 
 > Air-gapped text and file transfer over one-time-passphrase encrypted QR codes.
 > The page is a static single-page app; all cryptography runs in the browser, and nothing is ever stored.
-> [Security design and protocol specification](docs/SECURITY.md) (Chinese).
+> [Security design and protocol specification](docs/SECURITY.md).
 
-典型场景是受控的交易电脑：需要从外界带入钱包地址、身份信息、配置片段或小文件，
-但机器本身断网、禁用存储设备。二维码是单向的光学通道，不经过任何网络。
+The typical setting is a controlled trading computer: wallet addresses, identity details, configuration snippets, or small files need to be brought in from the outside,
+while the machine itself is offline with storage devices disabled. QR codes are a one-way optical channel; no network is ever involved.
 
-## 三条底线
+## Three ground rules
 
-1. **页面不保存任何信息。** 没有 Cookie、本地存储、缓存或 Service Worker；内容只存在于内存，
-   刷新或关闭页面即销毁。页面还带有严格的内容安全策略：脚本只能加载本页自己的文件，
-   不能用 `fetch`、WebSocket 等任何方式发起请求。
-2. **服务端只是静态文件服务器。** 没有 API、不读请求体、不记日志，默认只监听本机回环地址。
-   它唯一的作用是让浏览器能打开这个页面；数据从不经过它。
-3. **一切加密都在浏览器里完成。** 口令经 Argon2id 派生成密钥，每一帧用 AES-256-GCM 认证加密。
-   没有口令，拍下二维码也读不出内容。文件收到后必须由人工核对校验码才提供下载。
+1. **The page never stores anything.** No cookies, local storage, cache, or service worker; content exists only in memory
+   and is destroyed on refresh or close. The page also ships a strict content security policy: scripts may load only this page's own files,
+   and no request of any kind can be made — `fetch`, WebSocket, and every other channel are off limits.
+2. **The server is only a static file server.** No API, no request bodies are read, no logs are kept, and by default it listens on the local loopback interface only.
+   Its sole purpose is letting a browser open the page; data never passes through it.
+3. **All cryptography happens in the browser.** The passphrase is stretched into a key with Argon2id, and every frame is authenticated-encrypted with AES-256-GCM.
+   Without the passphrase, someone who photographs the QR codes can still read nothing. A received file becomes downloadable only after a human confirms the check code.
 
-## 怎么打开页面
+## How to open the page
 
-页面是纯静态的，三种方式任选：
+The page is fully static; any of the three will do:
 
-| 设备 | 做法 |
+| Device | How |
 | --- | --- |
-| 离线的 Linux / Ubuntu（受控电脑） | 安装单个静态可执行文件，见[下一节](#在离线的-linux-上部署) |
-| macOS / 有 Go 的开发机 | `make build` 后运行 `./dist/qrt`，或直接 `make run` |
-| 手机、另一台电脑 | 把 `web/` 目录放到任意静态服务器上。页面没有后端依赖 |
+| Offline Linux / Ubuntu (the controlled computer) | Install a single static executable — see [the next section](#deploying-on-an-offline-linux) |
+| macOS / any dev machine with Go | `make build` and run `./dist/qrt`, or simply `make run` |
+| A phone or another computer | Put the `web/` directory on any static server. The page has no backend dependency |
 
-**摄像头与 HTTPS：** 浏览器只允许 `localhost` 或 HTTPS 页面调用摄像头。
-所以 `http://127.0.0.1:8765` 可以用摄像头；局域网里的其他设备通过普通 HTTP 打开页面时，
-只能**发送**（显示二维码）或用「识别二维码图片」上传截图，不能实时扫码。
-手机需要扫码时，请通过 HTTPS 打开页面。
+**Cameras and HTTPS:** a browser only lets `localhost` or HTTPS pages touch the camera.
+So `http://127.0.0.1:8765` gets the camera; other devices on the LAN opening the page over plain HTTP
+can only **send** (display QR codes) or upload a screenshot through "decode a QR image" — live scanning is unavailable there.
+To scan from a phone, open the page over HTTPS.
 
-## 在离线的 Linux 上部署
+## Deploying on an offline Linux
 
-可执行文件把整个网页应用嵌在自己内部，目标机器上**不需要 Go、Node 或任何依赖**。
+The executable embeds the entire web application; the target machine needs **no Go, no Node, and no dependencies at all**.
 
 ```bash
-# 1. 在一台联网的机器上构建（需要 Go 1.22 或更高）
+# 1. Build on a machine with network access (Go 1.22 or newer)
 git clone https://github.com/muzian666/qr-code-transfer.git
 cd qr-code-transfer
 make linux checksums
 ls dist          # qrt-linux-amd64  qrt-linux-arm64  SHA256SUMS
 
-# 2. 按单位的审批流程，把所需文件带到离线机器，先校验再安装
-#    （需要：二进制、SHA256SUMS、仓库里的 deploy/qrt.service）
-sha256sum -c --ignore-missing SHA256SUMS      # 应当输出 OK
+# 2. Carry the files to the offline machine through your organisation's approval process; verify, then install
+#    (needed: the binary, SHA256SUMS, and deploy/qrt.service from the repository)
+sha256sum -c --ignore-missing SHA256SUMS      # should print OK
 
-# 3. 安装并启动
+# 3. Install and start
 sudo install -D -o root -g root -m 0755 qrt-linux-amd64 /opt/qrt/qrt
 sudo install -D -o root -g root -m 0644 qrt.service /etc/systemd/system/qrt.service
 sudo systemctl daemon-reload
 sudo systemctl enable --now qrt
 systemctl status qrt --no-pager
 
-# 4. 在这台机器的浏览器里打开
+# 4. Open it in this machine's browser
 xdg-open http://127.0.0.1:8765
 ```
 
-说明：
+Notes:
 
-- `SHA256SUMS` 与二进制一起携带，只能防止传输损坏。要确认文件没有被替换，
-  请通过另一条渠道（例如构建机上的 `sha256sum` 输出）核对哈希值。
-- `deploy/qrt.service` 是加固过的 systemd 单元：服务以临时用户运行，没有任何 capability，
-  受系统调用过滤约束，文件系统对它只读。`systemd-analyze security qrt` 的总体暴露级别为 1.2（OK）。
-- 默认只监听 `127.0.0.1:8765`，只有本机能打开。若确有需要让局域网内其他设备打开，
-  用 `-addr 0.0.0.0:8765` 启动，程序会打印警告；此时页面没有传输加密以外的访问控制。
-- 不用 systemd 也可以直接运行：`/opt/qrt/qrt`（加 `-open` 会顺带打开浏览器）。
-- 实在没有安装权限时，在 `web/` 目录里执行 `python3 -m http.server 8765 --bind 127.0.0.1`
-  也能打开页面。这是退而求其次的做法：`index.html` 自带内容安全策略，但没有服务端发出的
-  `Clear-Site-Data`、`Permissions-Policy` 等响应头。
+- `SHA256SUMS` travels with the binary and only guards against corruption in transit. To confirm the file has not been swapped,
+  compare the hashes through a second channel (for example the `sha256sum` output on the build machine).
+- `deploy/qrt.service` is a hardened systemd unit: the service runs as a temporary user, holds no capabilities,
+  is confined by a system call filter, and sees the file system read-only. `systemd-analyze security qrt` rates the overall exposure 1.2 (OK).
+- By default the server listens on `127.0.0.1:8765` only, so only this machine can open the page. If other LAN devices genuinely need it,
+  start with `-addr 0.0.0.0:8765`; the program prints a warning. Beyond transport encryption the page then has no access control.
+- Without systemd it also runs directly: `/opt/qrt/qrt` (add `-open` to open the browser too).
+- If nothing can be installed at all, running `python3 -m http.server 8765 --bind 127.0.0.1` inside the `web/` directory also serves the page.
+  This is the fallback of last resort: `index.html` carries its own content security policy, but the server-issued
+  `Clear-Site-Data`, `Permissions-Policy`, and similar response headers are missing.
 
-## 使用
+## Usage
 
-### 发送
+### Sending
 
-1. 首页选「发送」，选择**文本**（粘贴内容）或**文件**（点选或拖拽）。
-2. 口令默认是每次新生成的一次性码，形如 `XXXX-XXXX-XXXX-XXXX`（约 79 位熵）。
-   也可以改成自己的口令。口令**不区分大小写**，空格和符号（例如 `-`）都会被忽略：
-   `MPFX-EKB3-VBW5-5HJX` 与 `mpfx ekb3 vbw5 5hjx` 是同一个口令。
-3. 口令偏短或偏弱时，页面在口令框下面给出估算强度，点「开始传输」后再确认一次；
-   确认后照样可以传输。只有符号、没有一个字母或数字的口令不算口令。
-4. 点「开始传输」。二维码会**循环显示**，直到你点「结束传输」——通道是单向的，
-   发送端无法知道接收端是否收完，请看接收端的提示。
+1. Pick "Send" on the home page, then choose **text** (paste the content) or **file** (pick or drag).
+2. The passphrase defaults to a freshly generated one-time code shaped like `XXXX-XXXX-XXXX-XXXX` (about 79 bits of entropy).
+   You can replace it with your own. Passphrases are **case-insensitive**, and spaces and symbols (such as `-`) are ignored:
+   `MPFX-EKB3-VBW5-5HJX` and `mpfx ekb3 vbw5 5hjx` are the same passphrase.
+3. When a passphrase is short or weak, the page shows an estimated strength under the passphrase field and asks for one more confirmation
+   after you press "Start transfer"; after confirming, the transfer goes ahead anyway. An input made only of symbols,
+   without a single letter or digit, does not count as a passphrase.
+4. Press "Start transfer". The QR codes **loop until you press "End transfer"** — the channel is one-way,
+   the sender cannot know whether the receiver has finished; watch the receiver's screen.
 
-屏幕上同时显示内容的**校验码**（SHA-256 的前 4 位与后 4 位），接收端要对照它。
+The content's **check code** (the first and last 4 hex digits of its SHA-256) is displayed on screen at the same time; the receiver must match it.
 
-### 接收
+### Receiving
 
-1. 首页选「接收」，点「开始扫描」，把发送端的二维码对准摄像头。
-2. 输入发送端屏幕上的口令，按回车确认。可以先扫码后输口令。
-   大小写随意，空格和符号可以省略。
-3. 多帧内容会自动识别各段、去重、乱序拼接；同一帧扫到多次没有影响。
-   口令不对会提示「口令不正确」，重新输入即可。
+1. Pick "Receive" on the home page, press "Start scanning", and point the camera at the sender's QR codes.
+2. Type the passphrase shown on the sender's screen and press Enter to confirm. Scanning first and typing the passphrase later also works.
+   Any letter case is fine; spaces and symbols may be omitted.
+3. Multi-frame content is split into segments, deduplicated, and reassembled out of order automatically; scanning the same frame twice is harmless.
+   A wrong passphrase reports "incorrect passphrase"; just enter it again.
 
-没有摄像头时，用「识别二维码图片」上传截图。这种方式适合单帧内容（例如一个钱包地址），
-多帧内容需要逐帧截图，很不实用。
+Without a camera, use "decode a QR image" and upload a screenshot. That path suits single-frame content (a wallet address, say);
+multi-frame content would need a screenshot per frame, which is not practical.
 
-### 版本兼容
+### Version compatibility
 
-口令的换算规则改过一次：第一个提交（`b67d09c`）的版本把口令原样用于派生密钥，
-此后的版本不区分大小写、忽略符号，新发的帧带有 KDF 编号 `02`。两端版本不一致时：
+The passphrase reduction rules changed once: the first commit (`b67d09c`) used the passphrase exactly as entered for key derivation,
+and every later version is case-insensitive, ignores symbols, and marks new frames with KDF number `02`. When the two ends differ:
 
-| 发送端 | 接收端 | 结果 |
+| Sender | Receiver | Result |
 | --- | --- | --- |
-| 新 | 新 | 口令不区分大小写和符号 |
-| 旧 | 新 | 可以接收。但口令要照旧版发送端的屏幕**原样**输入（区分大小写和符号）；输错时接收端会说明这次传输来自旧版本 |
-| 新 | 旧 | 旧接收端提示「扫到的二维码使用了本机不支持的密钥派生方式」，无法接收，需要先升级接收端 |
+| New | New | Passphrases are case- and symbol-insensitive |
+| Old | New | Receiving works, but the passphrase must be typed **exactly** as the old sender's screen shows it (case and symbols included); when it fails, the receiver explains that the transfer came from an old version |
+| New | Old | The old receiver reports "the scanned QR code uses a key derivation method this machine does not support" and cannot receive; upgrade the receiver first |
 
-两端的版本一致最省事。
+Matching versions on both ends is the least trouble.
 
-### 核对、下载与复制
+### Verify, download, and copy
 
-- **文件**：收到后处于「待核对」状态。点「核对校验码」，照着发送端屏幕输入前 4 位和后 4 位，
-  一致后才出现「下载文件」。双方都可以展开完整的 SHA-256 做更严格的比对。
-- **文本**：点「显示」查看，点「复制」写入剪贴板。核对校验码是可选的。
+- **Files** arrive in a "pending verification" state. Press "Verify check code" and type the first and last 4 digits as shown on the sender's screen;
+  once they match, "Download file" appears. Both ends can expand the full SHA-256 for a stricter comparison.
+- **Text**: press "Show" to view and "Copy" to place it on the clipboard. Verifying the check code is optional.
 
-### 暂留区与接力
+### Staging area and relaying
 
-收到的内容进入**暂留区**（右上角），可以：
+Received content lands in the **staging area** (top right), where it can be:
 
-- **转发**：用一个新的口令重新加密并生成二维码，交给下一台设备。内容不变，SHA-256 不变。
-- **删除**或**清空全部**：立即把对应的内存清零。
+- **Forwarded**: re-encrypted under a new passphrase and turned into QR codes for the next device. The content is unchanged, and so is the SHA-256.
+- **Deleted**, or **all cleared**: the corresponding memory is zeroed immediately.
 
-这就是两跳的做法：联网电脑显示二维码 → 手机扫描 → 手机在暂留区里「转发」→ 受控电脑扫描手机的屏幕。
-每一跳用各自的一次性口令，所以第一跳的二维码拿去解不了第二跳。
+That is the two-hop recipe: the networked computer shows QR codes → the phone scans them → the phone "forwards" from its staging area →
+the controlled computer scans the phone's screen.
+Each hop uses its own one-time passphrase, so the first hop's codes cannot decrypt the second hop.
 
-### 销毁
+### Destruction
 
-- 右上角「清空」：确认后立即销毁暂留区、口令和当前输入。
-- 无操作自动清空：默认 15 分钟，可在设置里改为 5 / 30 / 60 分钟或关闭；传输和扫描进行中不触发。
-- 切到其他窗口时自动重新遮蔽已显示的文本和口令（可在设置里关闭）。
-- 有未完成的工作时，刷新或关闭页面会先弹窗确认。
+- "Wipe" at the top right: after confirmation, the staging area, passphrases, and current input are destroyed immediately.
+- Auto-wipe when idle: 15 minutes by default, switchable to 5 / 30 / 60 minutes or off in settings; never fires while a transfer or scan is in progress.
+- Switching to another window automatically re-masks displayed text and passphrases (can be turned off in settings).
+- With unfinished work, refreshing or closing the page asks for confirmation first.
 
-## 安全要点
+## Security notes
 
-细节、威胁模型和完整的协议规范见 [docs/SECURITY.md](docs/SECURITY.md)。
+The details, the threat model, and the complete protocol specification are in [docs/SECURITY.md](docs/SECURITY.md).
 
-- **口令是唯一的秘密。** 二维码里的其他内容都是公开的，拍到二维码的人只能对口令做离线猜测。
-  Argon2id 的参数（64 MiB、3 遍）让每次猜测都很慢。请始终使用页面生成的一次性口令。
-- **口令不区分大小写、符号不计数，这不降低强度；弱口令才降低强度。** 生成的口令本来就没有
-  大小写之分，强度也是按化简后的口令估算的，多打几个符号并不会让它更难猜。
-  为了好用，页面允许在确认之后使用偏短或偏弱的口令，代价由这次传输承担：拍下二维码的人
-  可以不受限制地反复猜。例如 4 位数字平均只需约 5 千次猜测，按本机实测的每次约 0.25 秒计算，
-  单核约 20 分钟，多核并行只要几分钟；6 位数字平均约 50 万次，单核约 35 小时。
-  口令越弱，这段等待越短。
-- **每一帧都经过认证加密。** 被篡改、截断或属于另一次传输的帧都会被丢弃。
-  全部帧收齐后还要比对内容的 SHA-256。
-- **旁观者能看到什么：** 二维码的尺寸和纠错级别、一次传输有多少个不同的二维码（数一轮就知道），
-  以及时间信息。看不到内容类型、文件名和内容长度。帧的顺序被一个 32 位的掩码遮住，
-  不会直接暴露；它挡不住穷举，不过顺序本身不涉及内容。
-- **校验码的作用是人工确认「收到的东西就是发来的东西」。** 它防的是拿错、扫错和传输错误，
-  不是对发送端本身被篡改的防护；高价值内容请比对完整的 SHA-256。
-- **页面之外的事页面管不了。** 下载的文件会落到磁盘，复制的内容会进入剪贴板；
-  浏览器自身的内存管理和操作系统的交换分区也不受页面控制。请按单位的规定使用下载和复制。
+- **The passphrase is the only secret.** Everything else inside the QR codes is public; whoever photographs them can only guess the passphrase offline.
+  The Argon2id parameters (64 MiB, 3 passes) make every guess slow. Always use the one-time passphrases the page generates.
+- **Case-insensitivity and ignored symbols do not reduce strength; a weak passphrase does.** Generated passphrases never had a case distinction to begin with,
+  and strength is estimated on the reduced form, so typing extra symbols does not make a passphrase any harder to guess.
+  For usability, the page allows short or weak passphrases after confirmation, and the cost falls on that one transfer: whoever photographs the codes
+  may guess without limit. A 4-digit passphrase takes about 5 thousand guesses on average; at the measured ~0.25 seconds per derivation on this machine,
+  that is roughly 20 minutes on a single core, and a few minutes with several cores; 6 digits average about 500 thousand guesses, roughly 35 hours single-core.
+  The weaker the passphrase, the shorter that wait.
+- **Every frame is authenticated-encrypted.** Frames that were tampered with, truncated, or belong to another transfer are dropped.
+  Once all frames have arrived, the content's SHA-256 is compared as well.
+- **What a bystander can see:** the QR code size and error correction level, how many distinct codes one transfer has (count one loop),
+  and timing. Not the content type, the file name, or the content length. Frame order is hidden behind a 32-bit mask rather than exposed directly;
+  the mask does not resist brute force, though order itself carries no content.
+- **The check code exists for a human to confirm "what was received is what was sent".** It guards against picking up the wrong transfer, scanning the wrong thing,
+  and transmission errors — not against the sender itself being tampered with; for high-value content compare the full SHA-256 on both ends.
+- **The page cannot govern what happens outside the page.** Downloaded files land on disk; copied content enters the clipboard;
+  the browser's own memory management and the operating system's swap space are beyond the page's reach. Follow your organisation's rules for downloads and copies.
 
-## 容量与限制
+## Capacity and limits
 
-| 二维码尺寸 | 版本 | 模块 | 纠错 M 时每帧可传内容 |
+| QR size | Version | Modules | Payload per frame at error correction M |
 | --- | --- | --- | --- |
-| 小 | 10 | 57×57 | 115 B |
-| 中 | 15 | 77×77 | 308 B |
-| 大（默认） | 20 | 97×97 | 554 B |
-| 特大 | 26 | 121×121 | 936 B |
-| 最大 | 40 | 177×177 | 2168 B |
+| Small | 10 | 57×57 | 115 B |
+| Medium | 15 | 77×77 | 308 B |
+| Large (default) | 20 | 97×97 | 554 B |
+| Extra large | 26 | 121×121 | 936 B |
+| Maximum | 40 | 177×177 | 2168 B |
 
-- 纠错级别可在 L / M / Q / H 之间选择，级别越高越耐污损，可传内容越少。
-  「小」尺寸配 Q 或 H 时容量不足，无法使用。
-- 默认设置下每帧停留 250 毫秒，约 2 KB/秒；1 MB 的文件大约需要 8 分钟。
-  这个工具是为地址、密钥、配置和小文件准备的，不适合大文件。
-- 单次传输上限：文本 256 KiB，文件 64 MB，最多 65535 帧。文件名最长 120 个字符，超出部分会被截断。
-- 暂留区最多 20 项、合计 256 MB。
+- The error correction level is selectable among L / M / Q / H; higher levels survive more damage but carry less per frame.
+  The "Small" size lacks capacity at Q or H and cannot be used there.
+- At the default settings each frame stays on screen for 250 milliseconds, about 2 KB/s; a 1 MB file takes roughly 8 minutes.
+  This tool is built for addresses, keys, configuration, and small files — not large ones.
+- Per-transfer caps: 256 KiB of text, 64 MB per file, at most 65535 frames. File names run at most 120 characters; the excess is truncated.
+- The staging area holds at most 20 items and 256 MB in total.
 
-## 构建与测试
+## Build and test
 
-需要 Go 1.22 或更高；运行测试需要 Node 20.19 或更高。没有 `npm install`，也没有前端构建步骤。
+Go 1.22 or newer is required; running the tests needs Node 20.19 or newer. There is no `npm install` and no front-end build step.
 
 ```bash
-make test              # Node 测试 + Go 测试
-make all checksums     # 本机、linux/amd64、linux/arm64 三个静态二进制 + SHA256SUMS
-npm run verify:vendor  # 校验第三方库的每一个文件
+make test              # Node tests + Go tests
+make all checksums     # three static binaries (this machine, linux/amd64, linux/arm64) + SHA256SUMS
+npm run verify:vendor  # verify every third-party file
 ```
 
-测试共 134 项 Node 用例，覆盖协议、二维码编解码、容量表、口令策略、接收会话和界面流程；
-Go 测试覆盖静态服务器的行为、响应头，以及「二进制里的内容与源码目录完全一致」。
-协议还带有一组**一致性向量**，两种口令形式的密钥派生结果都与 Go 的 `x/crypto/argon2` 交叉核对过，
-整帧可以仅凭规范用 OpenSSL 重建出来。
+The Node suite totals 134 cases covering the protocol, QR encoding and decoding, the capacity table, the passphrase policy, receive sessions, and UI flows;
+the Go tests cover the static server's behaviour and response headers, plus "the binary's contents are byte-for-byte identical to the source directory".
+The protocol also ships a set of **interoperability test vectors**: key derivation for both passphrase forms was cross-checked against Go's `x/crypto/argon2`,
+and a whole frame can be rebuilt from the specification alone with OpenSSL.
 
-## 目录结构
+## Directory layout
 
 ```
-cmd/qrt/              服务端程序入口
-internal/server/      静态文件服务器与安全响应头
-embed.go              把 web/ 嵌入二进制（只嵌应用自身的文件）
-web/                  网页应用，原生 ES 模块
-  assets/js/protocol/ 帧格式、加密、口令策略、收发会话
-  assets/js/qr/       容量计算、编码渲染、摄像头与图片识别
-  assets/js/ui/       界面
-  assets/js/core/     暂留区
-  vendor/             第三方库及校验清单
-deploy/qrt.service    systemd 单元文件
-tests/                Node 测试
-tools/                第三方库校验工具
-docs/SECURITY.md      安全设计与协议规范
+cmd/qrt/              server entry point
+internal/server/      static file server and security response headers
+embed.go              embeds web/ into the binary (the application's own files only)
+web/                  the web application, vanilla ES modules
+  assets/js/protocol/ frame format, cryptography, passphrase policy, send/receive sessions
+  assets/js/qr/       capacity computation, encoding and rendering, camera and image decoding
+  assets/js/ui/       the interface
+  assets/js/core/     staging area
+  vendor/             third-party libraries and their verification manifest
+deploy/qrt.service    systemd unit file
+tests/                Node tests
+tools/                third-party library verification tools
+docs/SECURITY.md      security design and protocol specification
 ```
 
-## 第三方库
+## Third-party libraries
 
-全部直接放在 `web/vendor/`，页面离线可用，不依赖 CDN。每个文件都与
-[`web/vendor/MANIFEST.json`](web/vendor/MANIFEST.json) 里记录的 SHA-256 一致。
+All of them sit directly in `web/vendor/`, so the page works offline with no CDN. Every file matches the SHA-256 recorded
+in [`web/vendor/MANIFEST.json`](web/vendor/MANIFEST.json).
 
-| 库 | 版本 | 许可证 | 用途 |
+| Library | Version | License | Used for |
 | --- | --- | --- | --- |
-| [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) | 2.0.4 | MIT | 生成二维码 |
-| [jsQR](https://github.com/cozmo/jsQR) | 1.4.0 | Apache-2.0 | 解码二维码（浏览器没有原生解码器时的后备） |
-| [@noble/hashes](https://github.com/paulmillr/noble-hashes) | 2.5.0 | MIT | Argon2id 密钥派生 |
+| [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) | 2.0.4 | MIT | generating QR codes |
+| [jsQR](https://github.com/cozmo/jsQR) | 1.4.0 | Apache-2.0 | decoding QR codes (the fallback when the browser has no native decoder) |
+| [@noble/hashes](https://github.com/paulmillr/noble-hashes) | 2.5.0 | MIT | Argon2id key derivation |
 
-## 验证状态
+## Verification status
 
-在真实浏览器（Chromium 内核）里，用重新构建的程序验证了：
+In a real browser (Chromium-based), against freshly built binaries:
 
-- **口令**：一次性码用小写加空格输入（`yg97 yc88 nyfv mmex` 对 `YG97-YC88-NYFV-MMEX`）、
-  自定义口令两端的大小写和符号不同（`tradedesk 2026 qx` 对 `Trade-Desk-2026-QX`），都能解开；
-  只有符号的口令不算是口令；弱口令先弹出确认，取消则不发送，确认后照常传输。
-- **收发**：单帧和多帧（7 帧，含中文）文本经「摄像头」通道收发逐字一致；错误口令被拒绝；
-  新发出的帧头里 KDF 编号是 `02`。
-- **版本兼容**：上面三种组合各跑了一遍，旧页面用的是第一个提交的原样代码。
-- 页面没有 Cookie、没有任何存储。
-- Linux 二进制（amd64 和 arm64）在 Debian 13 容器里以非特权用户启动，页面的 48 个文件与源码逐字节相同，
-  POST 返回 405，路径穿越返回 404。
+- **Passphrases**: a one-time code typed in lowercase with spaces (`yg97 yc88 nyfv mmex` against `YG97-YC88-NYFV-MMEX`),
+  and a custom passphrase typed with different case and symbols on the two ends (`tradedesk 2026 qx` against `Trade-Desk-2026-QX`), both decrypt;
+  a symbols-only input is rejected as not a passphrase; a weak passphrase first raises a confirmation — cancelling aborts the send, confirming sends as usual.
+- **Send and receive**: single-frame and multi-frame (7 frames, with Chinese) text arrived character-for-character identical through the "camera" channel;
+  wrong passphrases were rejected; frame headers produced by the new version carry KDF number `02`.
+- **Version compatibility**: all three combinations above were each exercised, with the old page being the first commit's code exactly as it was.
+- The page set no cookies and used no storage whatsoever.
+- The Linux binaries (amd64 and arm64) started as unprivileged users in Debian 13 containers; all 48 of the page's files were byte-identical to the sources,
+  POST returned 405, and path traversal returned 404.
 
-文件的收发与下载内容逐字节相同、错误校验码被拒绝、systemd 加固单元在 systemd 257 下正常运行，
-是在改动口令规则之前的构建上验证的，这部分代码此后没有改动。
-摄像头在测试中一律用画布视频流模拟，没有使用实体摄像头。
+File transfers arriving byte-identical in the downloaded content, wrong check codes being rejected, and the hardened systemd unit running correctly
+under systemd 257 were verified on the build from before the passphrase rules changed; that code has not been touched since.
+In tests the camera was always simulated with a canvas-fed video stream; no physical camera was used.
 
-**尚未验证：** 实体摄像头和真实手机浏览器、Firefox（内置解码器这条路径只有自动化测试）、
-真实 Ubuntu 主机上的 systemd 服务、真实 x86_64 硬件（amd64 二进制是在 arm64 容器里靠指令模拟运行的）、
-真实写入剪贴板。本项目也没有经过独立的第三方安全审计。
+**Not yet verified:** physical cameras and real phone browsers; Firefox (the built-in decoder path is covered by automated tests only);
+the systemd service on a real Ubuntu host; real x86_64 hardware (the amd64 binary ran under instruction emulation in an arm64 container);
+real clipboard writes. The project has also not been through an independent third-party security audit.

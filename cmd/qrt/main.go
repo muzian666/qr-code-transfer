@@ -1,4 +1,4 @@
-// Command qrt serves the 隔网传码 (QR Transfer) web application on the local
+// Command qrt serves the QR Transfer (隔网传码) web application on the local
 // machine. It is the only piece that has to be installed on an offline
 // computer: one static binary with the whole application embedded.
 //
@@ -64,9 +64,9 @@ func run(addr string, open bool) error {
 
 	pageURL := &url.URL{Scheme: "http", Host: listener.Addr().String(), Path: "/"}
 	if !isLoopback(listener.Addr()) {
-		fmt.Fprintf(os.Stderr, "警告：正在监听 %s，局域网内的其他设备也能打开这个页面。\n", listener.Addr())
+		fmt.Fprintf(os.Stderr, "warning: listening on %s — other devices on the LAN can also open this page.\n", listener.Addr())
 	}
-	fmt.Fprintf(os.Stderr, "隔网传码 %s 已启动：%s\n按 Ctrl+C 停止。\n", version, pageURL)
+	fmt.Fprintf(os.Stderr, "QR Transfer (隔网传码) %s is running: %s\nPress Ctrl+C to stop.\n", version, pageURL)
 
 	srv := &http.Server{
 		Handler:           handler,

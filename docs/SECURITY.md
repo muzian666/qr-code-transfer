@@ -1,158 +1,166 @@
-# 安全设计与传输协议规范
+# Security Design and Transfer Protocol Specification (安全设计与传输协议规范)
 
-本文说明隔网传码保护什么、怎么保护、防得住什么、防不住什么，并给出传输协议第 1 版的完整规范，
-供审计和独立实现使用。使用和部署方法见 [README](../README.md)。
+<p align="right">
+  <strong>English</strong> · <a href="SECURITY.zh-CN.md">简体中文</a>
+</p>
 
-## 1. 安全目标
+This document explains what QR Transfer protects, how it protects it, what it can and cannot defend against, and gives the complete specification of version 1 of the transfer protocol, for audits and independent implementations. Usage and deployment are covered in the [README](../README.md).
 
-在源机器与目标机器之间传递文本或文件，使得：
+## 1. Security goals
 
-| 目标 | 含义 |
+Transfer text or files between the source machine and the target machine such that:
+
+| Goal | Meaning |
 | --- | --- |
-| 机密性 | 没有口令的人拿到全部二维码，也读不出内容、文件名、内容长度 |
-| 完整性 | 任何一帧被改动、截断或替换，传输就不会完成 |
-| 不留痕迹 | 页面不向浏览器或服务端保存任何内容；刷新即销毁 |
-| 不依赖网络 | 数据只走「屏幕 → 摄像头」这条光学通道 |
-| 人工确认 | 接收方能确认「收到的东西就是发送端显示要发的东西」 |
+| Confidentiality | Without the passphrase, someone holding every QR code still cannot read the content, the file name, or the content length |
+| Integrity | If any frame is altered, truncated, or replaced, the transfer never completes |
+| No traces | The page stores nothing in the browser or on the server; a refresh destroys everything |
+| No network | Data travels only over the "screen → camera" optical channel |
+| Human confirmation | The receiver can confirm that "what was received is what the sender showed it was sending" |
 
-它**不**防护的东西见[第 8 节](#8-已知限制与残余风险)。
+What it does **not** protect against is covered in [section 8](#8-known-limitations-and-residual-risk).
 
-## 2. 信任模型
+## 2. Trust model
 
 ```
-┌──────────────┐   屏幕上的加密二维码   ┌──────────────┐   摄像头   ┌──────────────┐
-│  发送端       │ ───────────────────▶ │  旁观者       │ ──────────▶ │  接收端       │
-│ (联网设备/手机)│                       │ 能拍到每一帧  │             │ (隔离电脑)    │
-└──────────────┘                        └──────────────┘             └──────────────┘
-        │                                                                        ▲
-        └──────────────────── 口令，经人眼 / 语音 等带外渠道 ────────────────────────┘
+┌──────────────┐  encrypted QR codes on screen  ┌──────────────┐  camera  ┌──────────────┐
+│    Sender    │ ─────────────────────────────▶ │  Bystander   │ ───────▶ │   Receiver   │
+│ (networked   │                                │ can photo-   │          │ (air-gapped  │
+│ device/phone)│                                │ graph every  │          │  computer)   │
+└──────┬───────┘                                │    frame     │          └──────▲───────┘
+       │                                        └──────────────┘                 │
+       └────────────── passphrase, over an out-of-band channel (eyes / voice) ───┘
 ```
 
-- **信任的**：两端设备的硬件与操作系统、浏览器本身，以及传递口令的带外渠道。
-- **不信任的**：传输路径上的一切。旁观者可以拍下每一个二维码、知道它们的顺序和数量，
-  也可以向接收端出示任意伪造的二维码。
-- **口令是系统里唯一的秘密。** 口令一旦泄露，与之对应的全部帧都可以被解密。
-- **假设**：攻击者可以记录全部帧、无限次离线计算，但无法在两端植入程序。
-  如果发送端或接收端本身已被攻破，任何传输协议都无能为力。
+- **Trusted**: the hardware and operating system of both devices, the browser itself, and the out-of-band channel that carries the passphrase.
+- **Untrusted**: everything along the transfer path. A bystander can photograph every QR code and learn their order and count,
+  and can also present arbitrary forged codes to the receiver.
+- **The passphrase is the only secret in the system.** Once it leaks, every frame belonging to that transfer can be decrypted.
+- **Assumptions**: the attacker can record every frame and compute offline without limit, but cannot plant software on either device.
+  If the sender or receiver is itself compromised, no transfer protocol can help.
 
-## 3. 组成
+## 3. Components
 
-| 部分 | 职责 |
+| Part | Responsibility |
 | --- | --- |
-| 网页 `web/` | 全部功能：编码、加密、显示、扫描、解密、核对、暂留、转发 |
-| 服务端 `qrt` | 只提供网页文件的静态服务器。没有 API，不读请求体，不记日志 |
-| `deploy/qrt.service` | systemd 加固单元，让服务端以最小权限运行 |
+| Web page `web/` | Everything: encoding, encryption, display, scanning, decryption, verification, staging, forwarding |
+| Server `qrt` | A static server that only serves the page's files. No API, no request bodies read, no logs |
+| `deploy/qrt.service` | Hardened systemd unit that runs the server with least privilege |
 
-服务端只接受 GET 和 HEAD，只提供白名单扩展名的文件，默认只监听 `127.0.0.1`。
-数据从不经过服务端：页面的内容安全策略规定 `connect-src 'none'`，脚本不可能用 `fetch`、
-XMLHttpRequest、WebSocket、EventSource 或 Beacon 把任何东西发出去。
+The server accepts only GET and HEAD, serves only files with whitelisted extensions, and listens on `127.0.0.1` only by default.
+Data never passes through the server: the page's content security policy sets `connect-src 'none'`, so scripts cannot send anything
+via `fetch`, XMLHttpRequest, WebSocket, EventSource, or Beacon.
 
-每次响应都带有一组安全头：
+Every response carries a set of security headers:
 
-| 响应头 | 作用 |
+| Header | Purpose |
 | --- | --- |
-| `Content-Security-Policy` | `default-src 'none'`，脚本和样式只准来自本站，不允许内联脚本、`eval`、WASM、框架 |
-| `Permissions-Policy` | 只允许本站使用摄像头、全屏和写剪贴板，关闭麦克风、定位、支付等其余能力 |
-| `Clear-Site-Data: "cache", "storage"` | 随首页下发，清掉同一来源上以前可能留下的缓存和存储 |
-| `Cache-Control: no-store` 等 | 响应一律不缓存 |
-| `X-Frame-Options: DENY`、`frame-ancestors 'none'` | 页面不能被嵌进别的页面 |
-| `Referrer-Policy: no-referrer`、`nosniff`、COOP/CORP | 常规的加固 |
+| `Content-Security-Policy` | `default-src 'none'`; scripts and styles only from this origin; no inline scripts, `eval`, WASM, or frames |
+| `Permissions-Policy` | Only this origin may use the camera, fullscreen, and clipboard write; microphone, location, payment, and the rest are disabled |
+| `Clear-Site-Data: "cache", "storage"` | Sent with the index page, clearing any cache and storage previously left on this origin |
+| `Cache-Control: no-store` and friends | Responses are never cached |
+| `X-Frame-Options: DENY`, `frame-ancestors 'none'` | The page cannot be embedded in another page |
+| `Referrer-Policy: no-referrer`, `nosniff`, COOP/CORP | Routine hardening |
 
-## 4. 一次传输的流程
+## 4. The flow of one transfer
 
-**发送端**
+**Sender**
 
-1. 读入内容（文本的 UTF-8 字节，或文件），计算内容的 SHA-256。
-2. 生成 16 字节的随机**传输盐**，由口令和盐派生出这次传输专用的密钥。
-3. 把内容切成若干帧，第 0 帧（清单帧）带有文件名、长度、哈希和第一段数据。
-4. 每一帧经过认证加密后填满整个二维码容量，循环显示，直到用户结束。
+1. Read the content (the UTF-8 bytes of the text, or the file) and compute the content's SHA-256.
+2. Generate a 16-byte random **transfer salt** and derive the transfer-specific key from the passphrase and the salt.
+3. Split the content into frames; frame 0 (the manifest frame) carries the file name, length, hash, and the first chunk of data.
+4. Each frame is authenticated-encrypted and fills the QR code's capacity exactly; the frames are displayed in a loop until the user stops.
 
-**接收端**
+**Receiver**
 
-1. 摄像头读到二维码文本，解析出头部，按传输盐归并到同一次传输。
-2. 首次遇到一个盐时派生密钥（受速率限制），逐帧解密并认证。
-3. 连续 3 帧认证失败且没有一帧成功时，判定为口令错误，要求重新输入。
-4. 清单和全部数据帧到齐后拼接内容，比对长度和 SHA-256，一致才交付。
-5. 文件进入「待核对」状态，用户对照发送端输入校验码后才能下载。
+1. The camera reads QR text; the header is parsed, and frames are grouped into one transfer by transfer salt.
+2. The key is derived the first time a salt appears (rate-limited), and each frame is decrypted and authenticated.
+3. Three consecutive authentication failures with no success mark the passphrase as wrong and prompt for re-entry.
+4. Once the manifest and all data frames have arrived, the content is assembled and its length and SHA-256 compared; only on a match is it delivered.
+5. Files enter a "pending verification" state and can be downloaded only after the user types the check code shown on the sender.
 
-## 5. 传输协议（第 1 版）
+## 5. The transfer protocol (version 1)
 
-多字节整数一律大端。
+Multi-byte integers are big-endian throughout.
 
-### 5.1 二维码里是什么
+### 5.1 What is inside the QR code
 
-二维码文本是帧字节的 Base45 编码，只用 QR 字符模式的 45 个字符：
-`0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:`。
+The QR text is the Base45 encoding of the frame bytes, using only the 45 characters of the QR alphanumeric mode:
+`0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:`.
 
-**与 RFC 9285 的一处有意不同**：每两个字节按大端拼成一个数 `v = b0 × 256 + b1`，
-再写成三位 `v % 45`、`⌊v / 45⌋ % 45`、`⌊v / 2025⌋`。末尾落单的一个字节写成两位。
-解码是严格的：遇到字符表以外的字符即拒绝。两端都是同一个页面，没有别的读者。
+**One intentional difference from RFC 9285**: each pair of bytes is combined big-endian into a number `v = b0 × 256 + b1`,
+then written as the three digits `v % 45`, `⌊v / 45⌋ % 45`, `⌊v / 2025⌋`. A trailing lone byte is written as two digits.
+Decoding is strict: any character outside the alphabet is rejected. Both ends run the same page; there are no other readers.
 
-### 5.2 帧的布局
+### 5.2 Frame layout
 
-| 偏移 | 长度 | 字段 | 说明 |
+| Offset | Length | Field | Notes |
 | --- | --- | --- | --- |
-| 0 | 3 | `51 54 58` | 魔数 `"QTX"` |
-| 3 | 1 | `01` | 协议版本 |
-| 4 | 1 | `02` | KDF 编号：Argon2id（65536 KiB，t=3，p=1），口令先化为规范形式。`01` 是第一版：同样的 Argon2id，口令用输入的原文。见 5.3 |
-| 5 | 16 | 传输盐 | 每次传输随机生成 |
-| 21 | 4 | 帧随机数（nonce） | 见 5.4 |
-| 25 | n | 密文 ‖ 16 字节认证标签 | AES-256-GCM |
+| 0 | 3 | `51 54 58` | Magic `"QTX"` |
+| 3 | 1 | `01` | Protocol version |
+| 4 | 1 | `02` | KDF number: Argon2id (65536 KiB, t=3, p=1) with the passphrase first reduced to canonical form. `01` is the first version: the same Argon2id, passphrase used verbatim as entered. See 5.3 |
+| 5 | 16 | Transfer salt | Random per transfer |
+| 21 | 4 | Frame nonce | See 5.4 |
+| 25 | n | Ciphertext ‖ 16-byte authentication tag | AES-256-GCM |
 
-帧**恰好**占满二维码的容量，没有多余的字节。头部这 25 个字节是 AEAD 的附加认证数据（AAD）。
+A frame fills **exactly** the QR code's capacity, with no spare bytes. The 25 header bytes serve as the AEAD's additional
+authenticated data (AAD).
 
-容量这样计算：设某版本、某纠错级别下的数据码字数为 `c`，字符计数字段为 `k` 位
-（版本 ≤ 9 为 9，≤ 26 为 11，否则为 13），则可放的字符数为
+Capacity works out as follows: let `c` be the number of data codewords for a given version and error correction level,
+and `k` the bit width of the character count field (9 for version ≤ 9, 11 for ≤ 26, otherwise 13). The number of characters that fit is
 
 ```
 bits  = c × 8 − 4 − k
 chars = 2 × ⌊bits / 11⌋ + (bits mod 11 ≥ 6 ? 1 : 0)
-帧字节数 = ⌊chars × 2 / 3⌋        明文长度 = 帧字节数 − 41
+frame bytes = ⌊chars × 2 / 3⌋        payload length = frame bytes − 41
 ```
 
-例如版本 20、纠错 M：`c = 669`，`chars = 970`，帧 646 字节，明文 605 字节。
-版本 10 / M 时为 207 字节的帧、166 字节的明文。
+For example, version 20, level M: `c = 669`, `chars = 970`, 646 frame bytes, 605 payload bytes.
+Version 10 / M gives 207 frame bytes and 166 payload bytes.
 
-### 5.3 密钥与 IV
+### 5.3 Keys and IV
 
 ```
-规范形式  = NFKC(口令)，再逐字符转为大写，然后只保留 Unicode 类别为 L（字母）或 N（数字）的字符
-password  = UTF-8( 规范形式 )
-key       = Argon2id(password, salt, m = 65536 KiB, t = 3, p = 1, 长度 32 字节, 版本 0x13)
-ivPrefix  = SHA-256( "QRT frame iv v1" ‖ salt )[0..8)
+canonical form = NFKC(passphrase), upper-cased character by character, then keeping only
+                 characters whose Unicode category is L (letters) or N (digits)
+password  = UTF-8(canonical form)
+key       = Argon2id(password, salt, m = 65536 KiB, t = 3, p = 1, length 32 bytes, version 0x13)
+ivPrefix  = SHA-256("QRT frame iv v1" ‖ salt)[0..8)
 ```
 
-「转为大写」指 Unicode 默认的大小写转换（JavaScript 的 `String.prototype.toUpperCase`），
-与区域设置无关。大小写、空格和符号都不参与密钥：`MPFX-EKB3-VBW5-5HJX`、`mpfx ekb3 vbw5 5hjx`
-和 `mpfxekb3vbw55hjx` 是同一个口令，得到同一把密钥。中文输入法打出的全角字母和数字经 NFKC
-之后也与半角等同。化简之后什么也不剩的输入（只有符号或空格）不是口令，两端都不接受。
+"Upper-cased" means the default Unicode case mapping (JavaScript's `String.prototype.toUpperCase`), independent of any locale.
+Case, spaces, and symbols never enter the key: `MPFX-EKB3-VBW5-5HJX`, `mpfx ekb3 vbw5 5hjx`, and `mpfxekb3vbw55hjx`
+are one and the same passphrase and yield the same key. Full-width letters and digits typed with a Chinese input method
+become equivalent to their half-width forms under NFKC. Input from which nothing survives the reduction (only symbols or spaces)
+is not a passphrase; neither end accepts it.
 
-KDF 编号决定口令是哪一种形式：
+The KDF number decides which form of the passphrase is used:
 
-| 编号 | 派生密钥所用的口令 | 来源 |
+| Number | Passphrase used for derivation | Where from |
 | --- | --- | --- |
-| `02` | 规范形式 | 现在的版本发出的全部帧 |
-| `01` | `UTF-8( NFKC(口令) 去首尾空白 )`，即输入的原文 | 第一个提交（`b67d09c`）的版本；仍可接收 |
+| `02` | Canonical form | Every frame the current version sends |
+| `01` | `UTF-8( NFKC(passphrase) with leading/trailing whitespace removed )`, i.e. the input verbatim | The first-commit (`b67d09c`) version; still accepted |
 
-两个编号的 Argon2id 参数相同，区别只在口令的形式。接收端对同一个口令两种形式各准备一份，
-按帧头里的编号取用；编号在 AAD 里，所以改过编号的帧通不过认证。
+Both numbers share the same Argon2id parameters; only the passphrase form differs. The receiver keeps both forms of the same
+passphrase ready and picks by the number in the frame header; the number is inside the AAD, so a frame with an altered number
+fails authentication.
 
-`ivPrefix` 由盐决定，所以每次传输的 IV 空间都是新的。
+`ivPrefix` is fixed by the salt, so every transfer starts from a fresh IV space.
 
-### 5.4 帧随机数
+### 5.4 Frame nonce
 
-帧随机数**不**是明文的帧序号：那样任何拍到二维码的人都能直接读出帧的顺序和数量。
-它是帧序号经过一个**用密钥派生的掩码**定住的置换之后的结果：
+The frame nonce is **not** the plaintext frame index: that would let anyone photographing the codes read their order and count
+directly. It is the frame index pushed through a permutation fixed by a **key-derived mask**:
 
 ```
-mask      = AES-256-GCM 标签的前 4 字节，其中：
-             密钥 = key，IV = ( ivPrefix 逐字节取反 ) ‖ 00 00 00 00
-             附加认证数据 = "QRT frame nonce mask v1"，明文为空
+mask      = the first 4 bytes of an AES-256-GCM tag, where:
+             key = key, IV = ( ivPrefix with every byte inverted ) ‖ 00 00 00 00
+             additional authenticated data = "QRT frame nonce mask v1", empty plaintext
 masked    = index XOR mask
-nonce     = 大端的 mix32(masked)
+nonce     = big-endian mix32(masked)
 ```
 
-`mix32` 是一个固定的 32 位双射（每一步都可逆，所以不同的帧序号一定得到不同的随机数）：
+`mix32` is a fixed 32-bit bijection (every step is invertible, so distinct frame indices always yield distinct nonces):
 
 ```
 x ^= x >>> 16
@@ -162,108 +170,114 @@ x  = (x × 0x735a2d97) mod 2³²
 x ^= x >>> 15
 ```
 
-掩码来自密钥，所以只有两端能把随机数对回帧序号；接收端其实不需要，
-真正的帧序号在密文里面。取反的 IV 前缀保证派生掩码用的 IV 永远不会与任何一帧的 IV 重合。
+Because the mask comes from the key, only the two ends can map a nonce back to its frame index; the receiver does not even need
+to — the real frame index sits inside the ciphertext. The inverted IV prefix guarantees the mask-deriving IV can never coincide
+with any frame's IV.
 
-最后还要过一遍 `mix32`，因为单纯异或掩码会让相邻帧的随机数挤在一起：
-帧 0 到 9 的随机数会全部落在同一个 16 个值的区块里，等于把帧的编号摆给旁观者看。
+The final pass through `mix32` exists because a bare XOR with the mask would bunch neighbouring frames' nonces together:
+the nonces of frames 0 through 9 would all land in the same block of 16 values, effectively displaying the frame numbering
+to the bystander.
 
-### 5.5 明文
+### 5.5 Plaintext
 
-每一帧的明文都**填满**容量，填充物是零字节，并且和其余内容一起加密：
+Every frame's plaintext **fills** the capacity, padded with zero bytes, and is encrypted together with the rest:
 
-| 偏移 | 长度 | 字段 |
+| Offset | Length | Field |
 | --- | --- | --- |
-| 0 | 2 | 帧序号（0 = 清单帧） |
-| 2 | 2 | 帧总数 |
-| 4 | 1 | 帧类型：`00` 清单，`01` 数据 |
-| 5 | … | 帧主体 |
-| … | … | 零填充，直到明文长度 |
+| 0 | 2 | Frame index (0 = manifest frame) |
+| 2 | 2 | Total frame count |
+| 4 | 1 | Frame type: `00` manifest, `01` data |
+| 5 | … | Frame body |
+| … | … | Zero padding up to the plaintext length |
 
-**清单帧**（序号 0）的主体。它同时带着第一段数据，所以钱包地址这样的短内容只需一个二维码：
+**Manifest frame** (index 0) body. It also carries the first chunk of data, so short content such as a wallet address
+needs only a single QR code:
 
-| 长度 | 字段 |
+| Length | Field |
 | --- | --- |
-| 1 | 内容类型：`01` 文本，`02` 文件 |
-| 1 | 文件名长度 n |
-| n | 文件名，UTF-8（文本时为空） |
-| 8 | 内容字节数，64 位 |
-| 1 | 哈希算法：`01` = SHA-256 |
-| 1 | 哈希长度 h |
-| h | 内容的 SHA-256 |
-| 2 | 首段长度 L |
-| L | 内容的第一段 |
+| 1 | Content type: `01` text, `02` file |
+| 1 | File name length n |
+| n | File name, UTF-8 (empty for text) |
+| 8 | Content length in bytes, 64-bit |
+| 1 | Hash algorithm: `01` = SHA-256 |
+| 1 | Hash length h |
+| h | SHA-256 of the content |
+| 2 | First chunk length L |
+| L | First chunk of the content |
 
-**数据帧**（序号 ≥ 1）的主体：
+**Data frame** (index ≥ 1) body:
 
-| 长度 | 字段 |
+| Length | Field |
 | --- | --- |
-| 2 | 本段长度 L |
-| L | 内容的下一段 |
+| 2 | Chunk length L |
+| L | Next chunk of the content |
 
-设清单帧在放完文件名后还剩 `s` 字节，则每一段都是 `s` 字节（最后一段可以更短），
-第 i 帧携带内容的第 `[i × s, (i+1) × s)` 字节。接收端不需要知道 `s`：
-它按序号拼接各段，再核对清单里的长度和哈希。
+Let `s` be the bytes the manifest frame has left after the file name; every chunk is then `s` bytes (the last may be shorter),
+and frame i carries content bytes `[i × s, (i+1) × s)`. The receiver never needs to know `s`: it concatenates the chunks in
+index order and checks the manifest's length and hash.
 
-**为什么填充必须是零。** 发送端循环显示各帧，内存里只保留最近几帧的密文，其余的每轮重新加密。
-也就是说，同一帧会在同一个随机数下被加密很多次。AES-GCM 绝不允许同一个密钥和随机数
-加密两个不同的明文——两份密文的差会直接暴露内容到哪里结束、填充从哪里开始，
-认证也随之失效。所以明文必须是确定的：同样的帧每次加密都得到逐字节相同的结果。
-接收端只接受全零的填充，任何别的填充都按格式错误丢弃。
+**Why the padding must be zeros.** The sender loops over the frames and keeps only the most recent few ciphertexts in memory,
+re-encrypting the rest each round. That is, the same frame is encrypted many times under the same nonce. AES-GCM never permits
+the same key and nonce to encrypt two different plaintexts — the difference of two such ciphertexts would expose where the
+content ends and the padding begins, and authentication would fail with it. The plaintext therefore must be deterministic:
+the same frame encrypts to byte-for-byte the same output every time. The receiver accepts only all-zero padding, and any other
+padding is discarded as malformed.
 
-### 5.6 加密
-
-```
-IV   = ivPrefix ‖ nonce          （12 字节）
-AAD  = 帧的头 25 个字节
-密文 = AES-256-GCM(key, IV, AAD, 明文)，尾部带 128 位认证标签
-```
-
-密钥以不可导出的 `CryptoKey` 形式存在：发送端只能用来加密，接收端只能用来解密。
-
-### 5.7 接收端的规则
-
-- 魔数不对或长度不足 46 字节：当作无关的二维码，静默忽略。
-- 协议版本或 KDF 编号不认识：提示「来自更新版本」或「不支持」，不尝试解析。
-- 同一盐的帧归为一次传输；同时最多跟踪 6 次传输。
-- 同一次传输里出现了另一个 KDF 编号的帧：丢掉已派生的密钥，按新的编号重新派生（计入下面的速率限制）。
-- 密钥派生每分钟最多 8 次，免得旁人出示伪造的二维码就能让机器不停地做昂贵的计算。
-- 连续 3 帧认证失败且没有成功过：判定口令错误，丢弃密钥，等待重新输入。
-- 帧总数必须前后一致；清单只能出现在序号 0；数据帧的序号不能是 0；
-  首段不能长于内容；填充必须全零。违反任何一条，整次传输作废。
-- 清单声明的内容超过 64 MiB，或分段累计超过 64 MiB：放弃。
-- 文件名在显示和下载前会被清洗：只保留合法的 UTF-8，去掉控制字符、双向控制符和路径分隔符，
-  去掉开头的点和空白，最多 120 个字符。
-- 全部到齐后重新计算 SHA-256，与清单比对；不一致则销毁内容并报告错误。
-
-### 5.8 一致性向量
-
-下面的值可以让独立实现核对自己是否与本项目逐字节一致。口令是测试字符串，不是任何系统的凭据。
+### 5.6 Encryption
 
 ```
-口令            "unit-test pass phrase"
-传输盐          000102030405060708090a0b0c0d0e0f
-
-规范形式        UNITTESTPASSPHRASE                    （KDF 编号 02）
-Argon2id 密钥   14a6498a6a0a0067a67aa586a81a5f5292dd9e4df45159eaef2d3c286d12ee43
-第一版的原文    "unit-test pass phrase"               （KDF 编号 01）
-Argon2id 密钥   83e12a74ac11d4b92c3710f5001ec48999e5d6f8d5b8eb70a4c717f24d5a176c
-IV 前缀         284af1915dc7278f
-nonce 掩码      f90c85ed
-mix32(1)        86d2fa73
-mix32(deadbeef) 2a2acaf2
+IV   = ivPrefix ‖ nonce          (12 bytes)
+AAD  = the frame's first 25 bytes
+ciphertext = AES-256-GCM(key, IV, AAD, plaintext), with a 128-bit authentication tag appended
 ```
 
-两个 Argon2id 的结果都与 `golang.org/x/crypto/argon2` 核对过；掩码与 OpenSSL 的 AES-256-GCM 核对过。
+Keys exist as non-extractable `CryptoKey` objects: the sender's can only encrypt, the receiver's can only decrypt.
 
-一整帧：文本 `interop test vector`（19 字节），二维码版本 10、纠错 M（帧 207 字节，311 个字符），
-KDF 编号 `02`，上面的口令与盐。
+### 5.7 Receiver rules
+
+- Wrong magic or length under 46 bytes: treated as an unrelated QR code and silently ignored.
+- Unknown protocol version or KDF number: the user is told it comes "from a newer version" or is "unsupported"; no parsing is attempted.
+- Frames sharing a salt belong to one transfer; at most 6 transfers are tracked at a time.
+- If a transfer suddenly produces a frame with a different KDF number, the derived key is discarded and re-derived for the new number
+  (counted against the rate limit below).
+- Key derivation is capped at 8 per minute, so bystanders presenting forged codes cannot keep the machine busy with expensive computation.
+- Three consecutive authentication failures with no success: the passphrase is declared wrong, the key is dropped, and re-entry awaited.
+- The total frame count must be consistent throughout; the manifest may appear only at index 0; a data frame's index may not be 0;
+  the first chunk may not exceed the content length; the padding must be all zeros. Violating any of these voids the whole transfer.
+- A manifest declaring more than 64 MiB of content, or chunks accumulating beyond 64 MiB: abandoned.
+- File names are sanitised before display and download: only valid UTF-8 is kept, control characters, bidirectional controls,
+  and path separators are removed, leading dots and whitespace are stripped, and the name is capped at 120 characters.
+- When everything has arrived, the SHA-256 is recomputed and compared with the manifest; a mismatch destroys the content and reports an error.
+
+### 5.8 Interoperability test vectors
+
+The following values let an independent implementation check itself against this project byte for byte.
+The passphrase is a test string, not a credential for any system.
 
 ```
-内容 SHA-256    893172dfdcad692fac4bece098717fc451d4da2e054b694bc8e64f0c67361336
-帧 SHA-256      70c6af50412984e9e8573433f17122777933165f50e79152f23e9c914502ccd2
+passphrase       "unit-test pass phrase"
+transfer salt    000102030405060708090a0b0c0d0e0f
 
-帧（十六进制）
+canonical form   UNITTESTPASSPHRASE                    (KDF number 02)
+Argon2id key     14a6498a6a0a0067a67aa586a81a5f5292dd9e4df45159eaef2d3c286d12ee43
+v1 verbatim      "unit-test pass phrase"               (KDF number 01)
+Argon2id key     83e12a74ac11d4b92c3710f5001ec48999e5d6f8d5b8eb70a4c717f24d5a176c
+IV prefix        284af1915dc7278f
+nonce mask       f90c85ed
+mix32(1)         86d2fa73
+mix32(deadbeef)  2a2acaf2
+```
+
+Both Argon2id results were checked against `golang.org/x/crypto/argon2`; the mask was checked against OpenSSL's AES-256-GCM.
+
+One whole frame: text `interop test vector` (19 bytes), QR version 10, error correction M (207 frame bytes, 311 characters),
+KDF number `02`, with the passphrase and salt above.
+
+```
+content SHA-256  893172dfdcad692fac4bece098717fc451d4da2e054b694bc8e64f0c67361336
+frame SHA-256    70c6af50412984e9e8573433f17122777933165f50e79152f23e9c914502ccd2
+
+frame (hex)
 5154580102000102030405060708090a0b0c0d0e0f6a61e4b89a409bf707b0de
 55e4ae4ac6e6568cd023f0e63086eb8fff5cde5debc29aff091c31a0db82693e
 bd55f0b2a25ee8c8a09e5d0c6657cd9afded53c7015954bd533d666df48c0660
@@ -273,167 +287,186 @@ e4c78fa0daf623e64017261498f44ae2e8d31c020ab6371841a9438df7795e0b
 99ff9510daf3e673e1a57e7b545f9f
 ```
 
-因为帧里没有随机填充，这一帧是完全确定的。测试里仅凭本节的规则、用 OpenSSL 一步一步
-把它重建出来，并送进接收端。
+Because frames carry no random padding, this frame is fully deterministic. The tests rebuild it step by step from the rules
+in this section, using OpenSSL alone, and feed it to the receiver.
 
-## 6. 加密选择的理由
+## 6. Why these cryptographic choices
 
-**Argon2id，64 MiB，3 遍。** 二维码里除口令外都是公开的，所以唯一的攻击就是离线猜口令。
-Argon2id 是 RFC 9106 推荐的口令派生函数，对 GPU 和 ASIC 不友好。这组参数需要 64 MiB 的工作内存，
-并对它完整地读写 3 遍，在桌面级 CPU 上耗时零点几秒：对合法用户只是点一下按钮的等待，
-对攻击者则是每一次猜测都要付出的代价。派生每次传输只做一次，不是每帧一次。
+**Argon2id, 64 MiB, 3 passes.** Everything inside the QR codes except the passphrase is public, so the only attack is guessing
+the passphrase offline. Argon2id is the passphrase-derived function recommended by RFC 9106 and is unfriendly to GPUs and ASICs.
+These parameters need 64 MiB of working memory, read and written in full 3 times, taking a fraction of a second on a desktop CPU:
+a moment's wait for a legitimate user, a price paid on every single guess by an attacker. Derivation happens once per transfer,
+not once per frame.
 
-**每个传输一个新的随机盐。** 同一口令、同一内容发两次，密文也毫无关系；
-掩码和 IV 前缀也都随盐变化。
+**A fresh random salt per transfer.** Send the same passphrase with the same content twice, and the ciphertexts are unrelated;
+the mask and the IV prefix change with the salt too.
 
-**口令不区分大小写，符号不计数。** 这是为好用做的让步，不降低强度：页面生成的口令只含
-31 个没有大小写之分的符号，它的 79 位熵一位不少；自定的口令按化简之后的形式估算强度，
-多写几个符号或混用大小写不会让估算变高，也就不会给出虚假的安全感。代价是反过来的——
-`Password!` 和 `password` 被当作同一个口令，猜测的人不需要去试那些变体，但它们本来就算不上
-额外的熵：常见口令表、长度折扣和强度估算都对化简后的形式进行。
+**Case-insensitive passphrases, symbols don't count.** A concession to usability that does not reduce strength: the passphrases
+the page generates contain only 31 symbols with no case distinction to begin with, and their 79 bits of entropy are intact;
+custom passphrases have their strength estimated on the reduced form, so extra symbols or mixed case never raise the estimate,
+and never lend false confidence. The cost runs the other way — `Password!` and `password` count as the same passphrase,
+so a guesser need not try those variants; but they were never additional entropy to begin with: common password lists, length
+discounts, and strength estimation all operate on the reduced form.
 
-**弱口令放行，但要先确认。** 口令不足 8 个字母或数字、在常见口令表里，或估算不足 48 位时，
-页面把它标成警告（不再是错误），点「开始传输」后说明估算强度和后果，由操作的人决定。
-协议层要求调用方明确声明「已确认」，界面之外的调用无法悄悄用弱口令发出任何东西。
-这样做的理由是可用性：在受控环境里，一次性的短口令配上带外传递，有时比强行要求长口令更符合
-实际流程。风险由第 8 节第 1 条说明，没有因为放行而变小。
+**Weak passphrases are allowed, but only after confirmation.** A passphrase under 8 letters or digits, present in common password
+lists, or estimated below 48 bits is flagged as a warning (no longer an error); after "Start transfer" the estimated strength and
+its consequences are explained, and the person operating the machine decides. The protocol layer requires the caller to declare
+"confirmed" explicitly, so nothing outside the interface can quietly send anything under a weak passphrase. The reason is usability:
+in a controlled setting, a one-time short passphrase handed over out of band sometimes fits the actual workflow better than forcing
+long passphrases. The risk is laid out in section 8, item 1; allowing it after confirmation did not make it smaller.
 
-**AES-256-GCM，逐帧认证。** 每一帧自带认证标签，被改过一个比特的帧就会被拒绝，
-不会把错误的数据拼进文件。头部作为 AAD，版本、KDF 编号和随机数也不能被改动。
-WebCrypto 是浏览器自带的原生实现，不依赖第三方的加密代码。
+**AES-256-GCM, per-frame authentication.** Every frame carries its own authentication tag; a frame altered by a single bit is
+rejected, and corrupted data is never spliced into a file. The header is AAD, so version, KDF number, and nonce cannot be altered
+either. WebCrypto is the browser's own native implementation; no third-party cryptographic code is involved.
 
-**帧长度恒定。** 明文填满整个帧容量，没有长度字段。一个 19 字节的文本和一个 554 字节的文本
-产生的二维码在可观察的部分完全一样，也看不出哪一帧是最后一段。
+**Constant frame length.** Plaintext fills the whole frame capacity; there is no length field. The QR codes for a 19-byte text
+and a 554-byte text are identical in every observable part, and no frame reveals itself as the last one.
 
-**帧序号不透明。** 见 5.4。
+**Frame indices are opaque.** See 5.4.
 
-**随机数不会重用。** 每个帧序号只对应一份明文，`mix32` 是双射，所以一次传输里
-没有两个帧共用随机数；掩码派生用的是 IV 空间里一个保留的位置。这是 GCM 安全性的前提，
-测试里专门有一项：把超过缓存大小的传输循环几遍，每一帧必须逐字节不变，且一个随机数只对应一份密文。
+**Nonces are never reused.** Each frame index maps to exactly one plaintext, and `mix32` is a bijection, so no two frames in a
+transfer share a nonce; the mask derivation uses a reserved spot in the IV space. This is a precondition of GCM security, and the
+tests include a dedicated case: looping a transfer larger than the cache repeatedly must leave every frame byte-for-byte unchanged,
+with one ciphertext per nonce.
 
-## 7. 人工核对校验码
+## 7. Human verification of the check code
 
-接收端从不主动显示收到的哈希，用户必须看着**发送端**的屏幕，把那里的校验码（SHA-256 的
-前 4 位和后 4 位）敲进来。哈希在前，输入在后，所以不可能「照着接收端的数字抄」。
+The receiver never displays a received hash on its own; the user must look at the **sender's** screen and type the check code
+shown there (the first and last 4 hex digits of the SHA-256). The hash comes first, the typing second, so "copying the receiver's
+number" is impossible.
 
-它保证的是：接收端解出来的东西，与发送端当初读入的东西哈希一致。
-这一步防的是扫错了传输、拿旧帧拼凑、传输过程中的错误。
+What it guarantees: what the receiver decrypted hashes identical to what the sender originally read in.
+This step guards against scanning the wrong transfer, assembling frames from an old session, and errors in transit.
 
-它**不**防的是：
+What it does **not** guard against:
 
-- 发送端自己就被篡改了。屏幕上显示的二维码和校验码会一起变，接收端无从分辨。
-- 能自由选择内容的攻击者。前后各 4 位十六进制只有 32 位，找到一个前 4 位、后 4 位都相同的
-  另一份内容大约需要 2³² 次尝试。高价值内容请点开双方完整的 SHA-256 逐组比对。
+- A sender that is itself compromised. The QR codes and the check code on its screen change together, and the receiver cannot tell.
+- An attacker free to choose the content. The first and last 4 hex digits give 32 bits; finding a different content with the same
+  first and last 4 digits takes about 2³² tries. For high-value content, expand both ends' full SHA-256 and compare group by group.
 
-## 8. 已知限制与残余风险
+## 8. Known limitations and residual risk
 
-1. **口令强度决定一切。** 强度估算是启发式的，认不出字典单词和人名。请使用页面生成的一次性口令
-   （约 79 位）。口令泄露等于该次传输的全部内容泄露，并且没有前向保密：
-   以前拍下的帧以后也能解开。
-   **页面允许在确认之后使用弱口令**，而拍下二维码的人可以不受限制地反复猜：没有速率限制、
-   不需要联网、每次猜测只受 Argon2id 的耗时约束。本机实测每次派生约 0.25 秒，据此估算：
+1. **Passphrase strength decides everything.** Strength estimation is heuristic; it cannot recognise dictionary words or names.
+   Use the page's one-time passphrases (about 79 bits). A leaked passphrase means the whole transfer's content leaks, and there is
+   no forward secrecy: frames photographed earlier can be decrypted later.
+   **The page allows weak passphrases after confirmation**, and whoever photographs the codes may guess without limit:
+   no rate limit, no network needed, each guess constrained only by Argon2id's runtime. At the measured ~0.25 seconds per
+   derivation on this machine:
 
-   | 口令 | 平均猜测次数 | 单核耗时 |
+   | Passphrase | Average guesses | Single-core time |
    | --- | --- | --- |
-   | 4 位数字 | 约 5 千 | 约 20 分钟 |
-   | 6 位数字 | 约 50 万 | 约 35 小时 |
-   | 8 位数字 | 约 5 千万 | 约 145 天 |
+   | 4 digits | ≈ 5 thousand | ≈ 20 minutes |
+   | 6 digits | ≈ 500 thousand | ≈ 35 hours |
+   | 8 digits | ≈ 50 million | ≈ 145 days |
 
-   多核并行按核数缩短，专门优化的原生实现也比页面里的 JavaScript 快几倍。
-   短口令只适合内容本身价值低、或者二维码不会被旁人拍到的场合。
-2. **没有防重放。** 口令若被复用，以前录下的帧可以原样再放一遍，接收端会把它当作那次原始内容接受。
-   一次性口令是防重放的办法。
-3. **帧的数量是公开的。** 看完一轮的人可以数出这次传输有多少个二维码，从而知道内容大小
-   落在哪个一段的范围内（默认设置下约 554 字节的粒度）。这是「循环显示固定长度的帧」所固有的。
-4. **帧的顺序只是被遮住，不是被加密。** 掩码只有 32 位，记录了全部帧的人可以用约 2³² 次运算
-   穷举出掩码，恢复帧的序号。顺序本身不涉及内容，但如果这一点不可接受，需要改动协议。
-5. **端点上的残留不受页面控制。** 下载的文件会写进磁盘；复制的内容会留在剪贴板里，
-  某些系统的剪贴板历史还会保存它；浏览器引擎内部的副本、操作系统的交换分区和休眠文件，
-  页面都管不到。页面会把自已持有的每一个缓冲区清零，但这只是尽力而为。
-6. **内容安全策略管不了导航。** 如果页面脚本本身被攻破，它可以用跳转把数据带出去，CSP 拦不住。
-   页面显示任何用户来源的字符串都只用 `textContent`，这一点由测试保证。
-7. **服务端没有访问控制。** 它是明文 HTTP，只面向本机回环地址。同一台机器上的其他程序
-   也能打开这个页面。
-8. **浏览器扩展、屏幕录制和恶意软件**都能看到明文，这不在本项目的防护范围内。
-9. **Argon2id 模块没有经过 Cure53 审计。** @noble/hashes 的 2022 年审计不覆盖 argon2 模块。
-   本项目用 RFC 9106 的测试向量和 Go 的独立实现核对过它，但这不能替代审计。
-10. **没有经过独立的第三方安全审计。**
+   Multiple cores shrink these by the core count, and a purpose-optimised native implementation is several times faster than
+   in-page JavaScript. Short passphrases suit only content of low value, or codes that no bystander can photograph.
+2. **No replay protection.** If a passphrase is reused, previously recorded frames can be replayed verbatim, and the receiver
+   will accept them as that original content. One-time passphrases are the defence against replay.
+3. **The frame count is public.** Anyone who watches one loop can count how many QR codes a transfer has, learning which band
+   the content size falls into (about 554 bytes of granularity at the default settings). This is inherent to looping frames of
+   fixed length.
+4. **Frame order is hidden, not encrypted.** The mask is 32 bits; someone holding every frame can brute-force it in about 2³²
+   operations and recover the indices. Order itself carries no content, but if that is unacceptable, the protocol must change.
+5. **Residue at the endpoints is beyond the page.** Downloaded files are written to disk; copied content stays in the clipboard,
+   and some systems' clipboard history preserves it; the browser engine's internal copies, the operating system's swap space,
+   and hibernation files are all out of reach. The page zeroes every buffer it holds when done, but that is best effort.
+6. **The content security policy cannot govern navigation.** If the page's scripts themselves are compromised, data can be carried
+   out by a redirect, and CSP cannot stop it. Every user-sourced string the page displays goes through `textContent` only,
+   and tests enforce that.
+7. **The server has no access control.** It is plain HTTP, facing the loopback interface only. Other programs on the same machine
+   can open the page too.
+8. **Browser extensions, screen recording, and malware** all see plaintext; this is outside the project's protection.
+9. **The Argon2id module has not been audited by Cure53.** @noble/hashes' 2022 audit does not cover the argon2 module.
+   This project checked it against RFC 9106 test vectors and Go's independent implementation, which is no substitute for an audit.
+10. **No independent third-party security audit has been performed.**
 
-## 9. 页面的数据生命周期
+## 9. The page's data lifecycle
 
-- **内存里，且只在内存里。** 没有 Cookie、localStorage、sessionStorage、IndexedDB、Cache Storage、
-  Service Worker，页面也从不使用文件系统访问 API。这些由读源码的测试逐条检查。
-- **默认遮蔽。** 口令和收到的文本默认是掩码；切到别的窗口或标签页时自动重新遮蔽。
-- **自动清空。** 默认 15 分钟无操作即销毁全部内容（提前 1 分钟提示）；传输或扫描进行中不触发。
-- **离开保护。** 暂留区里有内容或正在输入时，刷新和关闭页面会先确认。
-  单独一个口令不算「工作」，不会弹窗。
-- **销毁即清零。** 暂留区里的内容被删除或清空时，其字节缓冲区被覆写为零；
-  仍被转发会话读着的项，等到没人读之后再清零。离开页面时（`pagehide`）同样销毁一切。
-- **设置不保存。** 所有设置只对本次打开有效。
+- **In memory, and only in memory.** No cookies, localStorage, sessionStorage, IndexedDB, Cache Storage, or Service Worker,
+  and the page never uses the File System Access API either. Tests read the source and check these one by one.
+- **Masked by default.** Passphrases and received text are masked by default; switching to another window or tab re-masks them.
+- **Auto-wipe.** 15 minutes of inactivity destroys everything by default (with a 1-minute warning); never fires mid-transfer
+  or mid-scan.
+- **Leave protection.** With content in the staging area or input in progress, refreshing and closing the page ask first.
+  A lone passphrase does not count as "work" and does not prompt.
+- **Destruction means zeroing.** Deleting or clearing staging items overwrites their byte buffers with zeros; items still being
+  read by a forwarding session are zeroed once no longer read. Leaving the page (`pagehide`) destroys everything likewise.
+- **Settings are not saved.** Every setting lasts only for the current page visit.
 
-## 10. 部署的加固
+## 10. Deployment hardening
 
-- 服务端只监听 `127.0.0.1`，只应答 GET 和 HEAD，请求体从不读取，不写任何日志。
-- systemd 单元让服务端以动态分配的临时用户运行，`CapabilityBoundingSet=` 为空，
-  启用 `NoNewPrivileges`、`ProtectSystem=strict`（文件系统只读）、`ProtectHome`、
-  `PrivateTmp`、`PrivateDevices`、`MemoryDenyWriteExecute`、系统调用过滤和地址族限制。
-  在 systemd 257 下实测：服务正常运行，进程的有效能力集为空，seccomp 过滤器生效，
-  `systemd-analyze security qrt` 的总体暴露级别为 1.2（OK）。
-- 嵌入二进制的只有应用自己的文件。构建时会核对「二进制里的内容 = 源码目录」，
-  开发工具写在源码目录旁边的状态文件不会被带进去。
+- The server listens on `127.0.0.1` only, answers only GET and HEAD, never reads request bodies, and writes no logs.
+- The systemd unit runs the server as a dynamically allocated temporary user with an empty `CapabilityBoundingSet=`, enabling
+  `NoNewPrivileges`, `ProtectSystem=strict` (read-only file system), `ProtectHome`, `PrivateTmp`, `PrivateDevices`,
+  `MemoryDenyWriteExecute`, a system call filter, and address family restrictions. Tested on systemd 257: the service runs normally,
+  the process's effective capability set is empty, the seccomp filter is active, and `systemd-analyze security qrt` rates the
+  overall exposure 1.2 (OK).
+- Only the application's own files are embedded in the binary. The build checks "the binary's contents = the source directory";
+  state files that dev tools write next to the sources never make it into the binary.
 
-## 11. 验证
+## 11. Verification
 
-**自动化测试**（`make test`）：134 项 Node 用例和 9 项 Go 用例，包括
+**Automated tests** (`make test`): 134 Node cases and 9 Go cases, including
 
-- 协议：往返、乱序、重复、夹杂无关二维码；改动帧里的任何一个字节，这一帧都不会被当作
-  原来的那一帧接受；
-  伪造的清单、段落、长度、填充；超过缓存大小的传输循环多遍后每帧逐字节不变；
-  仅凭规范用 OpenSSL 重建的帧能被接收端接受。
-- 口令：在任何大小写、带不带符号的两端之间互通（含全角字符）；第一版的帧仍被接收，
-  改过 KDF 编号的帧被拒绝；未经确认的弱口令发不出去，确认之后照常到达。
-- 二维码：160 种「版本 × 纠错级别」组合的容量表与编码器一致；真实编码再解码的往返；
-  加噪后的解码。
-- 口令规范化与强度估算、Argon2id 的 RFC 测试向量、页面不存储、不联网、不动态执行代码、不使用弱随机数。
-- Go：静态服务器的状态码与响应头；嵌入内容完整，且与源码目录逐字节一致。
+- Protocol: round trips, out-of-order frames, duplicates, unrelated QR codes mixed in; flipping any single byte of a frame means
+  it is never accepted as that frame; forged manifests, chunks, lengths, and padding; looping a transfer larger than the cache
+  repeatedly leaves every frame byte-for-byte unchanged; a frame rebuilt from the written specification with OpenSSL alone is
+  accepted by the receiver.
+- Passphrases: interoperability between any case and symbol variants on the two ends (full-width characters included);
+  version-1 frames are still received, frames with an altered KDF number are rejected; an unconfirmed weak passphrase cannot be
+  sent, a confirmed one arrives as usual.
+- QR codes: the capacity table agrees with the encoder for all 160 version × error-correction combinations; real encode-then-decode
+  round trips; decoding with noise.
+- Passphrase normalisation and strength estimation, Argon2id's RFC test vectors, and checks that the page stores nothing,
+  contacts no network, dynamically evaluates no code, and uses no weak randomness.
+- Go: the static server's status codes and response headers; the embedded content is complete and byte-for-byte identical to the
+  source directory.
 
-**真实浏览器**（Chromium 内核，2026-12-10 的构建）：口令在两端以不同的大小写和符号输入都能解开，
-一次性码和自定义口令各试了一组；7 帧的文本经摄像头通道收发逐字一致，7 个不同的二维码共用一个盐，
-随机数各不相同；只有符号的口令不算是口令；弱口令先确认，取消不发送，确认后照常到达；
-错误口令被拒绝；帧头的 KDF 编号是 `02`。版本兼容按 5.3 的两个编号各跑了一遍：第一个提交的页面
-发给当前页面，口令原样输入可以接收，换一种大小写则被拒绝并说明原因；当前页面发给旧页面，
-旧页面提示不支持。页面没有 Cookie、没有存储。摄像头用画布产生的视频流模拟，没有使用实体摄像头。
+**Real browser** (Chromium-based, build of 2026-12-10): passphrases decrypted when typed with different case and symbols on the
+two ends, one-time codes and custom passphrases each tried; 7-frame text through the camera channel arrived character-for-character
+identical, 7 distinct QR codes sharing one salt with distinct nonces; symbols-only input was rejected as not a passphrase; the weak
+passphrase asked for confirmation first — cancelling sent nothing, confirming arrived as usual; the wrong passphrase was rejected;
+the frame header's KDF number was `02`. Version compatibility was exercised per the two numbers in 5.3: the first commit's page
+sending to the current page — typed verbatim it was received, a different case was rejected with an explanation; the current page
+sending to the old page — the old page reported it as unsupported. The page set no cookies and held no storage.
+The camera was simulated with a canvas-fed video stream; no physical camera was used.
 
-文件的收发与下载内容逐字节相同、错误校验码被拒绝、10 帧的文件在 244 次读取中只有 10 个不同的二维码，
-是在改动口令规则之前的构建上验证的，这部分代码此后没有改动。
+File transfers arriving byte-identical in the downloaded content, wrong check codes being rejected, and a 10-frame file showing
+only 10 distinct QR codes across 244 reads were verified on the build from before the passphrase rules changed; that code has not
+changed since.
 
-**Linux**：amd64 和 arm64 二进制在 Debian 13 容器里以非特权用户启动，页面的 48 个文件与源码逐字节相同，
-POST 返回 405，路径穿越返回 404。arm64 是原生运行；amd64 是在 arm64 容器里靠指令模拟运行的，
-没有在真实的 x86_64 机器上跑过。systemd 单元在容器的 systemd 257 下运行正常（口令规则改动之前的构建，
-服务端代码此后没有改动）。
+**Linux**: the amd64 and arm64 binaries started as unprivileged users in Debian 13 containers; all 48 of the page's files were
+byte-identical to the sources; POST returned 405; path traversal returned 404. arm64 ran natively; amd64 ran under instruction
+emulation in an arm64 container and has never run on a real x86_64 machine. The systemd unit ran correctly on the container's
+systemd 257 (a build from before the passphrase rule change; the server code has not changed since).
 
-**没有验证的**：实体摄像头和真实手机浏览器；Firefox（没有原生解码器时的 jsQR 路径
-只有自动化测试）；真实 Ubuntu 主机上的 systemd 服务；真实写入剪贴板。
+**Not verified**: physical cameras and real phone browsers; Firefox (the jsQR path without a native decoder has automated tests
+only); the systemd service on a real Ubuntu host; real clipboard writes.
 
-## 12. 协议版本与兼容性
+## 12. Protocol versioning and compatibility
 
-帧头带有协议版本（现在是 `01`）和 KDF 编号（新发出的帧是 `02`，`01` 仍可接收），清单里带有
-哈希算法编号（现在是 `01` = SHA-256）。遇到不认识的值时，接收端提示用户升级，而不是猜测其含义。
+The frame header carries a protocol version (`01` now) and a KDF number (`02` for newly produced frames, `01` still accepted);
+the manifest carries a hash algorithm number (`01` = SHA-256 now). On unknown values, the receiver asks the user to upgrade
+rather than guessing at their meaning.
 
-- 改动帧布局、明文格式、随机数规则或填充规则（包括填充的内容），必须提升**协议版本**。
-- 改动密钥派生函数、它的参数，或者派生之前口令的形式，必须改用新的 **KDF 编号**；
-  旧的编号继续能接收，这样接收端升级之后，还没升级的发送端仍然发得进来。
+- Changing the frame layout, the plaintext format, the nonce rules, or the padding rules (the padding content included) requires
+  a new **protocol version**.
+- Changing the key derivation function, its parameters, or the form of the passphrase before derivation requires a new
+  **KDF number**; the old number keeps being accepted, so after a receiver upgrades, senders that have not upgraded can still
+  send in.
 
-KDF 编号从 `01` 到 `02` 属于后一种变更。两端版本不一致时的表现见
-[README 的「版本兼容」](../README.md#版本兼容)。
+The KDF number moving from `01` to `02` is the latter kind of change. For behaviour when the two ends' versions differ, see the
+README's [version compatibility](../README.md#version-compatibility).
 
-## 13. 第三方代码
+## 13. Third-party code
 
-三个库直接放在 `web/vendor/`，每个文件的 SHA-256 记录在 `MANIFEST.json` 里，
-`npm run verify:vendor` 和测试都会核对：qrcode-generator 2.0.4（MIT）、jsQR 1.4.0（Apache-2.0）、
-@noble/hashes 2.5.0（MIT，只取 Argon2id 需要的 6 个文件）。
-加密运算本身用的是浏览器自带的 WebCrypto，不是第三方代码。
+The three libraries sit directly in `web/vendor/`; the SHA-256 of every file is recorded in `MANIFEST.json`, checked by
+`npm run verify:vendor` and by the tests: qrcode-generator 2.0.4 (MIT), jsQR 1.4.0 (Apache-2.0), @noble/hashes 2.5.0
+(MIT, only the 6 files Argon2id needs). The cryptographic operations themselves use the browser's own WebCrypto, not
+third-party code.
 
-## 14. 报告安全问题
+## 14. Reporting security issues
 
-请勿在公开的 issue 里披露细节。请先私下联系仓库所有者，确认修复后再公开讨论。
+Please do not disclose details in a public issue. Contact the repository owner privately first, and discuss publicly only
+after a fix has been confirmed.

@@ -7,6 +7,7 @@
 
 import { button, clear, h, icon, setText } from './dom.js';
 import { fingerprintParts } from './format.js';
+import { t } from './i18n.js';
 
 const PART_LENGTH = 4;
 let verifySeq = 0;
@@ -36,11 +37,11 @@ export function createVerifyForm({ sha256, required = true, onVerified, onMismat
   let verified = false;
 
   verifySeq += 1;
-  const head = makePart(`verify-head-${verifySeq}`, `前 ${PART_LENGTH} 位`);
-  const tail = makePart(`verify-tail-${verifySeq}`, `后 ${PART_LENGTH} 位`);
+  const head = makePart(`verify-head-${verifySeq}`, t('verify.first', { n: PART_LENGTH }));
+  const tail = makePart(`verify-tail-${verifySeq}`, t('verify.last', { n: PART_LENGTH }));
 
   const status = h('p', { class: 'verify__status', role: 'alert' });
-  const confirmButton = button('确认', { size: 'sm', variant: 'primary', disabled: true });
+  const confirmButton = button(t('act.confirm'), { size: 'sm', variant: 'primary', disabled: true });
 
   const element = h(
     'div',
@@ -49,8 +50,8 @@ export function createVerifyForm({ sha256, required = true, onVerified, onMismat
       'p',
       { class: 'field__hint' },
       required
-        ? '在发送端屏幕上找到「校验码」，输入它的前 4 位和后 4 位。核对通过后才能下载。'
-        : '可选：与发送端屏幕上的「校验码」比对，确认内容一致。',
+        ? t('verify.hint.required')
+        : t('verify.hint.optional'),
     ),
     h('div', { class: 'verify__row' }, head.wrap, h('span', { class: 'verify__dots', 'aria-hidden': 'true' }, '····'), tail.wrap, confirmButton),
     status,
@@ -68,7 +69,7 @@ export function createVerifyForm({ sha256, required = true, onVerified, onMismat
   const showSuccess = () => {
     status.className = 'verify__status verify__status--ok';
     clear(status);
-    status.append(icon('check', 18), ' 校验一致：内容与发送端显示的校验码相符。');
+    status.append(icon('check', 18), ` ${t('verify.ok')}`);
     head.input.disabled = true;
     tail.input.disabled = true;
     confirmButton.hidden = true;
@@ -77,10 +78,7 @@ export function createVerifyForm({ sha256, required = true, onVerified, onMismat
 
   const showMismatch = () => {
     status.className = 'verify__status verify__status--bad';
-    setText(
-      status,
-      '校验不一致。请回到发送端核对校验码后重新输入；核对通过之前不会提供下载。',
-    );
+    setText(status, t('verify.mismatch'));
     head.input.value = '';
     tail.input.value = '';
     refresh();

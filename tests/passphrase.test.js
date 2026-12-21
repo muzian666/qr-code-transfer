@@ -11,6 +11,13 @@ import {
   normalizePassphrase,
   normalizePassphraseLegacy,
 } from '../web/assets/js/protocol/passphrase.js';
+import { setLang, t } from '../web/assets/js/ui/i18n.js';
+
+// The complaints and labels below are asserted in their Chinese words.
+setLang('zh');
+
+/** What the interface would show about a passphrase. */
+const issueText = (result) => (result.issue ? t(result.issue.key, result.issue.params) : '');
 
 // Values used below are policy test inputs, not credentials for anything.
 const GENERATED = /^[A-HJ-NP-Z2-9]{4}(-[A-HJ-NP-Z2-9]{4}){3}$/;
@@ -72,8 +79,8 @@ test('sixteen symbols of the generator alphabet are only a one-time code without
 });
 
 test('short passphrases are weak, and so is anything made of symbols only', () => {
-  assert.match(estimateStrength('').issue, /请设置/);
-  assert.match(estimateStrength('   ').issue, /请设置/);
+  assert.match(issueText(estimateStrength('')), /请设置/);
+  assert.match(issueText(estimateStrength('   ')), /请设置/);
   for (const pw of ['----', ' ... ', '⭐⭐']) {
     const result = estimateStrength(pw);
     assert.equal(result.acceptable, false, JSON.stringify(pw));
@@ -83,11 +90,11 @@ test('short passphrases are weak, and so is anything made of symbols only', () =
   for (const pw of ['a', 'abcdefg', '1234567', 'A1!', '1234', '12345678']) {
     const result = estimateStrength(pw);
     assert.equal(result.acceptable, false, JSON.stringify(pw));
-    assert.match(result.issue, /偏短|常见/);
+    assert.match(issueText(result), /偏短|常见/);
   }
   // Seven letters and digits are short; from eight on it is the estimate that decides.
-  assert.match(estimateStrength('k7mqz2l').issue, /偏短/);
-  assert.match(estimateStrength('k7mqz2lp').issue, /偏弱/);
+  assert.match(issueText(estimateStrength('k7mqz2l')), /偏短/);
+  assert.match(issueText(estimateStrength('k7mqz2lp')), /偏弱/);
   assert.equal(estimateStrength('k7mqz2lpw4').acceptable, true);
 });
 
@@ -95,7 +102,7 @@ test('common passphrases are warned about whatever their case', () => {
   for (const pw of ['12345678', '123456789', 'password1', 'Password', 'PASSWORD', 'qwerty123', 'iloveyou1', 'abcd1234', 'admin123', 'welcome1']) {
     const result = estimateStrength(pw);
     assert.equal(result.acceptable, false, JSON.stringify(pw));
-    assert.match(result.issue, /常见/);
+    assert.match(issueText(result), /常见/);
   }
 });
 
@@ -117,7 +124,7 @@ test('passphrases of reasonable length are accepted, in any case and with or wit
   }
   // Case and symbols add nothing, so a passphrase that leaned on them is rated on what is left.
   assert.equal(estimateStrength('k9$mQz2Lpw').acceptable, false);
-  assert.match(estimateStrength('k9$mQz2Lpw').issue, /偏弱/);
+  assert.match(issueText(estimateStrength('k9$mQz2Lpw')), /偏弱/);
 });
 
 test('the estimate does not depend on how the passphrase was typed', () => {
@@ -131,7 +138,7 @@ test('scores and labels are monotonic in strength', () => {
   assert.equal(estimateStrength('12345678').score, 1);
   assert.ok(estimateStrength('abcdefgh12').score <= 2);
   assert.ok(estimateStrength('TradeDesk-2026-qx').score >= 3);
-  assert.equal(estimateStrength(generatePassphrase()).label, '极强');
+  assert.equal(t(estimateStrength(generatePassphrase()).label), '极强');
 });
 
 test('policy constants', () => {

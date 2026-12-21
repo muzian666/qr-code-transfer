@@ -5,6 +5,7 @@
 
 import { armedButton, clear, h, icon, setText } from './dom.js';
 import { formatBytes } from './format.js';
+import { t } from './i18n.js';
 import { closeButton } from './layers.js';
 import { createItemCard } from './item-card.js';
 
@@ -19,7 +20,7 @@ export function openStaging(app) {
   };
 
   app.layers.openDrawer({
-    label: '暂留区',
+    label: t('staging.title'),
     onClose() {
       unsubscribe?.();
       releaseAll();
@@ -27,7 +28,7 @@ export function openStaging(app) {
     build(panel, close) {
       const countLabel = h('span', { class: 'faint', style: { fontSize: '14px', fontWeight: '400' } });
       const list = h('div', null);
-      const clearAll = armedButton('清空全部', '确认清空全部', async () => {
+      const clearAll = armedButton(t('staging.clearAll'), t('staging.clearAllConfirm'), async () => {
         if (!(await app.confirmClear())) return;
         app.staging.clear();
         close();
@@ -35,7 +36,7 @@ export function openStaging(app) {
 
       function render() {
         const items = app.staging.list();
-        setText(countLabel, items.length ? `${items.length} 项 · ${formatBytes(app.staging.totalBytes())}` : '');
+        setText(countLabel, items.length ? t('staging.count', { n: items.length, bytes: formatBytes(app.staging.totalBytes()) }) : '');
         clearAll.disabled = items.length === 0;
 
         const live = new Set(items.map((entry) => entry.id));
@@ -53,8 +54,8 @@ export function openStaging(app) {
               'div',
               { class: 'empty' },
               h('div', null, icon('inbox', 36)),
-              h('p', null, '暂留区是空的'),
-              h('p', { class: 'faint', style: { fontSize: '14px' } }, '接收到的内容会出现在这里，可以继续转发给下一台设备。'),
+              h('p', null, t('staging.empty')),
+              h('p', { class: 'faint', style: { fontSize: '14px' } }, t('staging.emptyHint')),
             ),
           );
           return;
@@ -75,13 +76,13 @@ export function openStaging(app) {
         h(
           'div',
           { class: 'drawer__head' },
-          h('h2', { style: { display: 'inline' } }, '暂留区'),
+          h('h2', { style: { display: 'inline' } }, t('staging.title')),
           h('span', { style: { flex: '1' } }, countLabel),
           clearAll,
           closeButton(close),
         ),
         h('div', { class: 'drawer__body' }, list),
-        h('div', { class: 'drawer__foot' }, '内容只保存在内存中，刷新或关闭页面即销毁。转发时可以重新选择是否加密。'),
+        h('div', { class: 'drawer__foot' }, t('staging.foot')),
       );
 
       render();

@@ -7,6 +7,7 @@
 import { utf8Decode } from '../util/bytes.js';
 import { copyText } from './clipboard.js';
 import { button, clear, h, icon } from './dom.js';
+import { t } from './i18n.js';
 
 const MASK = '••••••••••••••••';
 
@@ -14,8 +15,8 @@ const MASK = '••••••••••••••••';
 export function createTextSecret({ bytes, onCopied, onDecodeError } = {}) {
   let revealed = false;
   const body = h('div');
-  const toggleButton = button('显示', { size: 'sm', iconName: 'eye' });
-  const copyButton = button('复制', { size: 'sm', variant: 'primary', iconName: 'copy' });
+  const toggleButton = button(t('act.show'), { size: 'sm', iconName: 'eye' });
+  const copyButton = button(t('secret.copy'), { size: 'sm', variant: 'primary', iconName: 'copy' });
 
   const actions = h('div', { class: 'item__actions' }, toggleButton, copyButton);
 
@@ -35,17 +36,17 @@ export function createTextSecret({ bytes, onCopied, onDecodeError } = {}) {
     if (revealed) {
       const text = decode();
       if (text === null) {
-        body.append(h('p', { class: 'field-issue' }, '内容不是有效的 UTF-8 文本，无法显示。'));
+        body.append(h('p', { class: 'field-issue' }, t('secret.invalid')));
         onDecodeError?.();
       } else {
-        const area = h('textarea', { class: 'textarea textarea--mono', readonly: true, rows: 4, 'aria-label': '接收到的文本' });
+        const area = h('textarea', { class: 'textarea textarea--mono', readonly: true, rows: 4, 'aria-label': t('secret.area.aria') });
         area.value = text;
-        body.append(area, h('p', { class: 'secret__count' }, `${Array.from(text).length} 个字符`));
+        body.append(area, h('p', { class: 'secret__count' }, t('secret.chars', { n: Array.from(text).length })));
       }
-      toggleButton.append(icon('eye-off', 16), '隐藏');
+      toggleButton.append(icon('eye-off', 16), t('act.hide'));
     } else {
       body.append(h('div', { class: 'secret__box', 'aria-hidden': 'true' }, MASK));
-      toggleButton.append(icon('eye', 16), '显示');
+      toggleButton.append(icon('eye', 16), t('act.show'));
     }
   }
 

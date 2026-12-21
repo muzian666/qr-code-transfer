@@ -47,7 +47,7 @@ test('the page document gives the application exactly what it binds to', (t) => 
   const { document, environment } = openDevice();
   t.after(() => environment.dispose());
 
-  for (const id of ['topbar', 'statusline', 'main', 'layer-root', 'toast-root', 'btn-home', 'btn-staging', 'btn-settings', 'btn-wipe', 'staging-count']) {
+  for (const id of ['topbar', 'statusline', 'main', 'layer-root', 'toast-root', 'btn-home', 'btn-staging', 'btn-settings', 'btn-lang', 'btn-wipe', 'staging-count']) {
     assert.equal(document.querySelectorAll(`#${id}`).length, 1, `#${id} appears exactly once`);
   }
   assert.equal(document.getElementById('btn-home').localName, 'button', 'going home must not reload the page');
@@ -493,4 +493,37 @@ test('the protection chosen lasts as long as the page is open, and starts over w
   click(fresh.document.querySelector('#main .choice'));
   assert.equal(fresh.document.querySelector('#main .view .passfield').hidden, true, 'a new page starts with none');
   assert.equal(fresh.app.settings.protection, 'none', 'nothing is kept from one page to the next');
+});
+
+test('the header button speaks the other language, and a draft survives the switch', (t) => {
+  const device = openDevice();
+  t.after(() => device.environment.dispose());
+  const { app, document } = device;
+
+  const langButton = document.getElementById('btn-lang');
+  assert.equal(squeezed(langButton), 'EN', 'the button names the language it switches to');
+  assert.equal(document.documentElement.lang, 'zh-CN');
+
+  // A draft typed on the sending form.
+  click(document.querySelector('#main .choice'));
+  const area = document.querySelector('#main textarea');
+  type(area, 'a draft that must survive a language switch');
+
+  click(langButton);
+  assert.equal(document.documentElement.lang, 'en');
+  assert.equal(squeezed(document.getElementById('lang-label')), '中文', 'now the other language is named');
+  assert.equal(squeezed(document.querySelector('#main h1')), 'Send', 'the view is rebuilt in English');
+  assert.equal(document.querySelector('#main textarea').value, 'a draft that must survive a language switch', 'the draft is still there');
+  assert.equal(squeezed(document.querySelector('.btn--block')), 'Startthetransfer', 'and so are the words around it');
+  assert.equal(document.getElementById('btn-home').title, 'Back to the start (the page does not reload)', 'the header says it too');
+
+  // Back on the start screen, the staging hint speaks English too.
+  click(document.querySelector('#main .btn--back'));
+  app.staging.add({ kind: 'text', name: '', bytes: encode('kept'), sha256: 'AABBCCDD', encrypted: true });
+  assert.ok(squeezed(document.querySelector('.callout--info')).includes('stagingareaholds1'), 'the hint is English');
+
+  click(langButton);
+  assert.equal(document.documentElement.lang, 'zh-CN');
+  assert.equal(squeezed(document.querySelector('#main h1')), '把信息带进隔离的电脑');
+  assert.ok(squeezed(document.querySelector('.callout--info')).includes('暂留区里有1项'), 'and Chinese again');
 });

@@ -23,19 +23,22 @@
         <path fill="#0c1118" fill-rule="evenodd" d="M6 6h8v8H6zm2 2v4h4V8zm10-2h8v8h-8zm2 2v4h4V8zM6 18h8v8H6zm2 2v4h4v-4zm10-2h3v3h-3zm5 0h3v3h-3zm-5 5h3v3h-3zm5 0h3v3h-3z"/>
       </svg>
       <span class="brand__text">
-        <span class="brand__name">隔网传码</span>
-        <span class="brand__tag">QR TRANSFER</span>
+        <span class="brand__name" id="brand-name">隔网传码</span>
+        <span class="brand__tag" id="brand-tag">QR TRANSFER</span>
       </span>
     </button>
     <nav class="topbar__actions" aria-label="全局操作">
       <button class="topbtn" id="btn-staging" type="button" title="暂留区：已接收、可继续转发的内容">
-        <span id="staging-icon"></span><span class="topbtn__label">暂留区</span><span class="badge" id="staging-count" hidden>0</span>
+        <span id="staging-icon"></span><span class="topbtn__label" id="staging-label">暂留区</span><span class="badge" id="staging-count" hidden>0</span>
       </button>
       <button class="topbtn" id="btn-settings" type="button" title="设置">
-        <span id="settings-icon"></span><span class="topbtn__label">设置</span>
+        <span id="settings-icon"></span><span class="topbtn__label" id="settings-label">设置</span>
+      </button>
+      <button class="topbtn" id="btn-lang" type="button" title="Switch to English">
+        <span class="topbtn__label" id="lang-label">EN</span>
       </button>
       <button class="topbtn topbtn--danger" id="btn-wipe" type="button" title="立即销毁页面内的全部内容">
-        <span id="wipe-icon"></span><span class="topbtn__label">清空</span>
+        <span id="wipe-icon"></span><span class="topbtn__label" id="wipe-label">清空</span>
       </button>
     </nav>
   </header>

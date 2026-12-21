@@ -5,6 +5,7 @@
 
 import { ECC_OPTIONS, INTERVAL_OPTIONS, PROTECTION_OPTIONS, SIZE_OPTIONS, AUTO_WIPE_OPTIONS, optionSelect } from './options.js';
 import { h } from './dom.js';
+import { t } from './i18n.js';
 import { closeButton, createSwitch } from './layers.js';
 
 function setting(title, description, control) {
@@ -22,28 +23,28 @@ function setting(title, description, control) {
  */
 export function openSettings(app, onClose) {
   app.layers.openDialog({
-    label: '设置',
+    label: t('settings.title'),
     onClose,
     build(panel, close) {
       const settings = app.settings;
       panel.append(
-        h('div', { class: 'dialog__head' }, h('h2', { text: '设置' }), closeButton(close)),
+        h('div', { class: 'dialog__head' }, h('h2', { text: t('settings.title') }), closeButton(close)),
         h(
           'div',
           { class: 'dialog__body' },
           setting(
-            '无操作时自动清空',
-            '到达时间后销毁暂留区和口令；传输进行中不会触发。',
+            t('settings.autowipe.title'),
+            t('settings.autowipe.desc'),
             optionSelect(AUTO_WIPE_OPTIONS, settings.autoWipeMinutes, (value) => {
               settings.autoWipeMinutes = Number(value);
               app.idleReset();
-            }, { label: '无操作时自动清空' }),
+            }, { label: t('settings.autowipe.title') }),
           ),
           setting(
-            '离开窗口时遮蔽敏感内容',
-            '切到其他窗口或标签页时，自动重新隐藏已显示的文本和口令。',
+            t('settings.mask.title'),
+            t('settings.mask.desc'),
             createSwitch({
-              label: '离开窗口时遮蔽敏感内容',
+              label: t('settings.mask.title'),
               checked: settings.maskOnBlur,
               onChange: (next) => {
                 settings.maskOnBlur = next;
@@ -51,10 +52,10 @@ export function openSettings(app, onClose) {
             }),
           ),
           setting(
-            '提示音',
-            '接收完成或校验不一致时播放简短提示音。',
+            t('settings.sound.title'),
+            t('settings.sound.desc'),
             createSwitch({
-              label: '提示音',
+              label: t('settings.sound.title'),
               checked: settings.sound,
               onChange: (next) => {
                 settings.sound = next;
@@ -63,42 +64,42 @@ export function openSettings(app, onClose) {
             }),
           ),
           setting(
-            '默认二维码尺寸',
-            '尺寸越大每帧承载越多，但对屏幕和摄像头的要求越高。',
+            t('settings.size.title'),
+            t('settings.size.desc'),
             optionSelect(SIZE_OPTIONS, settings.qrSize, (value) => {
               settings.qrSize = value;
-            }, { label: '默认二维码尺寸' }),
+            }, { label: t('settings.size.title') }),
           ),
           setting(
-            '默认纠错级别',
-            '级别越高越耐污损，可容纳的数据越少。',
+            t('settings.ecc.title'),
+            t('settings.ecc.desc'),
             optionSelect(ECC_OPTIONS, settings.ecc, (value) => {
               settings.ecc = value;
-            }, { label: '默认纠错级别' }),
+            }, { label: t('settings.ecc.title') }),
           ),
           setting(
-            '保护方式',
-            '不加密：无需口令，接收端直接扫描，但拍到二维码的人可以读出内容，也能伪造内容。口令加密：接收端必须输入发送端的口令。',
+            t('word.protection'),
+            t('settings.protection.desc'),
             optionSelect(PROTECTION_OPTIONS, settings.protection, (value) => {
               settings.protection = value;
-            }, { label: '保护方式' }),
+            }, { label: t('word.protection') }),
           ),
           setting(
-            '默认切换间隔',
-            '发送端每一帧停留的时间。接收端识别困难时调慢。',
+            t('settings.interval.title'),
+            t('settings.interval.desc'),
             optionSelect(INTERVAL_OPTIONS, settings.intervalMs, (value) => {
               settings.intervalMs = Number(value);
-            }, { label: '默认切换间隔' }),
+            }, { label: t('settings.interval.title') }),
           ),
           h(
             'p',
             { class: 'callout callout--info' },
-            '设置只在本次打开期间有效。页面不使用 Cookie、本地存储或任何缓存，刷新后一切恢复默认。',
+            t('settings.note'),
           ),
           h(
             'div',
             { class: 'dialog__actions' },
-            h('button', { class: 'btn btn--primary', type: 'button', onClick: close }, '完成'),
+            h('button', { class: 'btn btn--primary', type: 'button', onClick: close }, t('act.done')),
           ),
         ),
       );

@@ -11,19 +11,13 @@
 
 import { createDecoder } from './decode.js';
 
-const MESSAGES = {
-  unsupported: '当前浏览器或访问方式不支持调用摄像头。',
-  insecure: '页面需要通过 localhost 或 HTTPS 访问，浏览器才允许使用摄像头。',
-  'not-found': '未检测到摄像头设备。',
-  'not-allowed': '摄像头权限被拒绝，请在浏览器地址栏的权限设置中允许访问。',
-  'not-readable': '摄像头无法读取，可能被其他程序占用。',
-  'over-constrained': '没有符合要求的摄像头。',
-  unknown: '无法打开摄像头。',
-};
-
+/**
+ * A camera that cannot be used. The `code` names the reason; the interface
+ * translates it into words (see the `camera.*` keys of ui/i18n.js).
+ */
 export class CameraError extends Error {
   constructor(code) {
-    super(MESSAGES[code] ?? MESSAGES.unknown);
+    super(code);
     this.name = 'CameraError';
     this.code = code;
   }

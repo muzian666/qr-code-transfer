@@ -16,6 +16,7 @@ import { App } from '../../web/assets/js/ui/app.js';
 import { createDecoder } from '../../web/assets/js/qr/decode.js';
 import { buildMatrix } from '../../web/assets/js/qr/matrix.js';
 import { drawMatrix } from '../../web/assets/js/qr/render.js';
+import { setLang } from '../../web/assets/js/ui/i18n.js';
 import { createCameraStream, createCanvas, installStandIns, parseHtml, StandInEvent } from './stand-ins.js';
 
 // jsQR ships as a browser bundle that registers itself on the `self` global.
@@ -35,6 +36,8 @@ export const GENERATED = /^[A-HJ-NP-Z2-9]{4}(-[A-HJ-NP-Z2-9]{4}){3}$/;
 /** A fresh device: the real page document, with the application started on it. */
 export function openDevice({ insecure = false } = {}) {
   const environment = installStandIns();
+  // The tests are written against the Chinese words of the interface.
+  setLang('zh');
   // A page loaded over plain HTTP from another machine is not a secure context.
   environment.window.isSecureContext = !insecure;
   parseHtml(PAGE, environment.document);

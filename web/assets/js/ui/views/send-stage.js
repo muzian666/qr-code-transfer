@@ -11,6 +11,7 @@ import { drawMatrix, pixelsPerModule } from '../../qr/render.js';
 import { utf8Decode, wipe } from '../../util/bytes.js';
 import { button, clear, h, icon, setText } from '../dom.js';
 import { fingerprintParts, formatHash } from '../format.js';
+import { t } from '../i18n.js';
 
 const MASK = '••••••••••••';
 
@@ -38,45 +39,45 @@ export function createSendStageView(app, params) {
   let fullscreen = false;
 
   const canvases = [
-    h('canvas', { class: 'stage__canvas', role: 'img', 'aria-label': encrypted ? '加密二维码，请用接收端扫描' : '未加密的二维码，请用接收端扫描' }),
+    h('canvas', { class: 'stage__canvas', role: 'img', 'aria-label': encrypted ? t('stage.aria.encrypted') : t('stage.aria.plain') }),
     h('canvas', { class: 'stage__canvas', hidden: true }),
   ];
-  const pausedCover = h('div', { class: 'stage__paused' }, '已暂停');
+  const pausedCover = h('div', { class: 'stage__paused' }, t('stage.paused'));
   const counter = h('span', { class: 'stage__counter' });
-  const nameText = session.kind === KIND.FILE ? utf8Decode(session.nameBytes) || '未命名文件' : '文本消息';
+  const nameText = session.kind === KIND.FILE ? utf8Decode(session.nameBytes) || t('kind.unnamed') : t('kind.text');
   const { head, tail } = fingerprintParts(session.hashHex);
 
   const fullHash = h('p', { class: 'hash stage__hint', hidden: true, style: { textAlign: 'center' } }, formatHash(session.hashHex));
   const densityWarn = h(
     'p',
     { class: 'stage__warn', role: 'status', hidden: true },
-    '屏幕像素不足以清晰显示这个尺寸的二维码，接收端可能无法识别。请结束传输，改用较小的二维码尺寸。',
+    t('stage.densityWarning'),
   );
-  const hashToggle = button('完整 SHA-256', { size: 'sm', variant: 'ghost', onClick: () => {
+  const hashToggle = button(t('stage.fullHash'), { size: 'sm', variant: 'ghost', onClick: () => {
     hashRevealed = !hashRevealed;
     fullHash.hidden = !hashRevealed;
     clear(hashToggle);
-    hashToggle.append(icon(hashRevealed ? 'eye-off' : 'eye', 16), hashRevealed ? '收起 SHA-256' : '完整 SHA-256');
+    hashToggle.append(icon(hashRevealed ? 'eye-off' : 'eye', 16), hashRevealed ? t('stage.hideHash') : t('stage.fullHash'));
   } });
   const passValue = h('span', { class: 'fingerprint' });
-  const passToggle = button('显示', { size: 'sm', variant: 'ghost', onClick: () => {
+  const passToggle = button(t('act.show'), { size: 'sm', variant: 'ghost', onClick: () => {
     passRevealed = !passRevealed;
     renderPass();
   } });
   // Where an encrypted transfer shows its passphrase, an unencrypted one says that it has none.
   const protectionRow = encrypted
-    ? h('div', { class: 'passrow' }, h('span', null, '口令'), passValue, passToggle)
+    ? h('div', { class: 'passrow' }, h('span', null, t('stage.pass')), passValue, passToggle)
     : h(
         'p',
         { class: 'stage__warn', role: 'status' },
-        '未加密：无需口令，接收端直接扫描。拍到二维码的人可以读出内容，也可以伪造内容，请对方核对校验码。',
+        t('stage.plainWarning'),
       );
-  const pauseButton = button('暂停', { iconName: 'pause', onClick: () => setPaused(!paused), hidden: count === 1 });
-  const fullscreenButton = button('全屏', { iconName: 'expand', onClick: () => {
+  const pauseButton = button(t('stage.pause'), { iconName: 'pause', onClick: () => setPaused(!paused), hidden: count === 1 });
+  const fullscreenButton = button(t('stage.fullscreen'), { iconName: 'expand', onClick: () => {
     if (document.fullscreenElement) document.exitFullscreen?.();
     else document.documentElement.requestFullscreen?.().catch(() => {});
   } });
-  const stopButton = button('结束传输', { variant: 'danger', iconName: 'stop', onClick: () => stop() });
+  const stopButton = button(t('stage.stop'), { variant: 'danger', iconName: 'stop', onClick: () => stop() });
 
   const element = h(
     'div',
@@ -84,7 +85,7 @@ export function createSendStageView(app, params) {
     h(
       'div',
       { class: 'stage__top' },
-      h('div', { class: 'stage__title' }, h('small', null, '正在发送'), h('span', null, nameText)),
+      h('div', { class: 'stage__title' }, h('small', null, t('stage.sending')), h('span', null, nameText)),
       counter,
     ),
     h('div', { class: 'stage__body' }, h('div', { class: 'stage__qrbox' }, canvases[0], canvases[1], pausedCover)),
@@ -92,12 +93,12 @@ export function createSendStageView(app, params) {
       'div',
       { class: 'stage__foot' },
       densityWarn,
-      h('div', { class: 'check' }, h('small', null, session.kind === KIND.FILE ? '校验码 · 接收端需核对' : encrypted ? '校验码 · 接收端可选核对' : '校验码 · 未加密，请接收端核对'), h('span', { class: 'fingerprint' }, `${head} ···· ${tail}`)),
+      h('div', { class: 'check' }, h('small', null, session.kind === KIND.FILE ? t('stage.check.file') : encrypted ? t('stage.check.encrypted') : t('stage.check.plain')), h('span', { class: 'fingerprint' }, `${head} ···· ${tail}`)),
       fullHash,
       hashToggle,
       protectionRow,
       h('div', { class: 'stage__controls' }, pauseButton, fullscreenButton, stopButton),
-      h('p', { class: 'stage__hint' }, count === 1 ? '请用接收端的摄像头扫描这个二维码。' : '二维码会循环显示。接收端提示「接收完成」后，点击「结束传输」。'),
+      h('p', { class: 'stage__hint' }, count === 1 ? t('stage.hint.single') : t('stage.hint.cycle')),
     ),
   );
 
@@ -105,18 +106,18 @@ export function createSendStageView(app, params) {
     if (!encrypted) return;
     setText(passValue, passRevealed ? passphraseText : MASK);
     clear(passToggle);
-    passToggle.append(icon(passRevealed ? 'eye-off' : 'eye', 16), passRevealed ? '隐藏' : '显示');
+    passToggle.append(icon(passRevealed ? 'eye-off' : 'eye', 16), passRevealed ? t('act.hide') : t('act.show'));
   }
 
   function renderCounter() {
-    setText(counter, count === 1 ? '共 1 帧' : `第 ${index + 1} / ${count} 帧 · 第 ${round} 轮`);
+    setText(counter, count === 1 ? t('stage.counter.single') : t('stage.counter.multi', { index: index + 1, count, round }));
   }
 
   function renderPaused() {
     pausedCover.hidden = !paused;
     for (const canvas of canvases) canvas.hidden = paused || canvas !== canvases[shown];
     clear(pauseButton);
-    pauseButton.append(icon(paused ? 'play' : 'pause', 18), paused ? '继续' : '暂停');
+    pauseButton.append(icon(paused ? 'play' : 'pause', 18), paused ? t('stage.resume') : t('stage.pause'));
   }
 
   /** Fewer than two device pixels per module cannot be filmed reliably. */
@@ -164,7 +165,7 @@ export function createSendStageView(app, params) {
     running = false;
     clearTimeout(timer);
     for (const canvas of canvases) canvas.hidden = true;
-    app.toast('二维码无法显示，请结束传输后重试。', 'danger');
+    app.toast(t('stage.fail.toast'), 'danger');
   }
 
   function setPaused(next) {
@@ -192,13 +193,13 @@ export function createSendStageView(app, params) {
   function onFullscreenChange() {
     fullscreen = Boolean(document.fullscreenElement);
     clear(fullscreenButton);
-    fullscreenButton.append(icon(fullscreen ? 'close' : 'expand', 18), fullscreen ? '退出全屏' : '全屏');
+    fullscreenButton.append(icon(fullscreen ? 'close' : 'expand', 18), fullscreen ? t('stage.exitFullscreen') : t('stage.fullscreen'));
   }
 
   function stop() {
     if (!running) return;
     app.navigate('home');
-    app.toast('传输已结束。如果接收端还没有完成，可以重新发送。', 'ok');
+    app.toast(t('stage.done.toast'), 'ok');
   }
 
   window.addEventListener('resize', redraw);

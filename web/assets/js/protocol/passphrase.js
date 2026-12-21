@@ -24,8 +24,12 @@ import { fillRandom } from '../util/bytes.js';
 export const MIN_LENGTH = 8;
 export const MIN_BITS = 48;
 
-/** What the interface says about an input that has no letter and no digit in it. */
-export const SYMBOLS_ONLY_ISSUE = '口令至少要有一个字母或数字：空格和符号都会被忽略';
+/**
+ * What the interface says about an input that has no letter and no digit in
+ * it: a key of the string table, which the interface translates. The other
+ * complaints below take the same shape, with parameters for the numbers.
+ */
+export const SYMBOLS_ONLY_ISSUE = Object.freeze({ key: 'pass.symbolsOnly' });
 
 /** 31 symbols that are hard to misread or mistype: no 0, 1, I, L, O. */
 const GENERATED_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
@@ -163,28 +167,35 @@ function estimateBits(passphrase) {
   return length * Math.log2(Math.max(pool, 2));
 }
 
-const LABELS = ['未设置', '弱', '一般', '强', '极强'];
+const LABEL_KEYS = ['pass.label.0', 'pass.label.1', 'pass.label.2', 'pass.label.3', 'pass.label.4'];
 
 /**
  * Estimates the strength of a passphrase, typed in any form.
  * Returns { bits, score (0-4), label, acceptable, issue }.
- * `issue` is what the interface shows when the passphrase is weak; the
+ * `label` is a key of the string table; `issue` is what the interface shows
+ * when the passphrase is weak, as { key, params } for it to translate; the
  * transfer then only waits for the operator's confirmation.
  */
 export function estimateStrength(input) {
   const passphrase = normalizePassphrase(input);
   if (!passphrase) {
-    return { bits: 0, score: 0, label: LABELS[0], acceptable: false, issue: input.trim() ? SYMBOLS_ONLY_ISSUE : '请设置口令' };
+    return {
+      bits: 0,
+      score: 0,
+      label: LABEL_KEYS[0],
+      acceptable: false,
+      issue: input.trim() ? SYMBOLS_ONLY_ISSUE : { key: 'pass.empty' },
+    };
   }
   const bits = estimateBits(passphrase);
   const score = bits < 36 ? 1 : bits < 60 ? 2 : bits < 75 ? 3 : 4;
   let issue = null;
   if (Array.from(passphrase).length < MIN_LENGTH) {
-    issue = `口令偏短：不到 ${MIN_LENGTH} 个字母或数字，容易被人猜到`;
+    issue = { key: 'pass.issue.short', params: { min: MIN_LENGTH } };
   } else if (isCommon(passphrase)) {
-    issue = '这个口令太常见，很容易被猜到';
+    issue = { key: 'pass.issue.common' };
   } else if (bits < MIN_BITS) {
-    issue = `口令偏弱（估算约 ${Math.round(bits)} 位），建议加长或点击「生成」`;
+    issue = { key: 'pass.issue.weak', params: { bits: Math.round(bits) } };
   }
-  return { bits, score, label: LABELS[score], acceptable: issue === null, issue };
+  return { bits, score, label: LABEL_KEYS[score], acceptable: issue === null, issue };
 }

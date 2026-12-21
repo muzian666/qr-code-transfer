@@ -17,6 +17,7 @@ import { CapacityError, MIN_CHUNK_BYTES, frameCapacity, planTransfer, presetById
 import { bytesToHex, utf8Encode, wipe } from '../../util/bytes.js';
 import { button, clear, h, icon, setText } from '../dom.js';
 import { fingerprintParts, formatBytes, formatDuration } from '../format.js';
+import { t } from '../i18n.js';
 import { ECC_OPTIONS, INTERVAL_OPTIONS, PROTECTION_OPTIONS, SIZE_OPTIONS, optionSelect } from '../options.js';
 import { createPassphraseField } from '../passphrase-field.js';
 
@@ -24,51 +25,53 @@ const MAX_TEXT_BYTES = 256 * 1024;
 
 /** @param {import('../app.js').App} app */
 function backControl(app) {
-  return button('返回', { variant: 'ghost', class: 'btn--back', iconName: 'arrow-left', onClick: () => app.navigate('home') });
+  return button(t('act.back'), { variant: 'ghost', class: 'btn--back', iconName: 'arrow-left', onClick: () => app.navigate('home') });
 }
 
 /**
  * @param {import('../app.js').App} app
- * @param {{ forward?: { id: string } | null }} params forwards an item from the staging area
+ * @param {{ forward?: { id: string } | null, restore?: { text?: string, mode?: string, protection?: string } | null }} params
+ *   forwards an item from the staging area, or rebuilds the view as it was, after a language switch
  */
 export function createSendView(app, params = {}) {
   const relayEntry = params.forward ? app.staging.get(params.forward.id) : null;
   if (relayEntry) app.staging.pin(relayEntry.id);
   const isRelay = Boolean(relayEntry);
-  let mode = isRelay ? (relayEntry.kind === KIND.FILE ? 'file' : 'text') : 'text';
+  const restore = isRelay ? null : params.restore ?? null;
+  let mode = restore?.mode === 'file' ? 'file' : isRelay ? (relayEntry.kind === KIND.FILE ? 'file' : 'text') : 'text';
   let picked = null; // { name, bytes, sha256Hex }
   let pickedIssue = null;
   let readToken = 0;
   let busy = false;
   let handover = false;
   // No passphrase unless asked for. The choice lasts as long as the page is open, like the other settings.
-  let protection = app.settings.protection === 'passphrase' ? 'passphrase' : 'none';
+  let protection = restore?.protection ?? (app.settings.protection === 'passphrase' ? 'passphrase' : 'none');
 
   // --- source -------------------------------------------------------------
 
   const textArea = h('textarea', {
     class: 'textarea textarea--mono',
-    placeholder: '粘贴或输入要发送的内容，例如钱包地址、账户信息',
+    placeholder: t('send.placeholder'),
     spellcheck: false,
     autofocus: !isRelay,
-    'aria-label': '要发送的文本',
+    'aria-label': t('send.textArea.aria'),
   });
   const textCount = h('span', { class: 'field__hint' });
 
   const dropzone = h(
     'div',
-    { class: 'dropzone', role: 'button', tabindex: '0', 'aria-label': '选择要发送的文件' },
+    { class: 'dropzone', role: 'button', tabindex: '0', 'aria-label': t('send.dropzone.aria') },
     icon('file', 28),
-    h('strong', null, '点击选择文件，或把文件拖拽到这里'),
-    h('span', { class: 'field__hint' }, `最大 ${formatBytes(MAX_PLAINTEXT_BYTES)}。文件读取后只存在于内存，不会上传到任何地方。`),
+    h('strong', null, t('send.dropzone.title')),
+    h('span', { class: 'field__hint' }, t('send.dropzone.hint', { max: formatBytes(MAX_PLAINTEXT_BYTES) })),
   );
   const fileInput = h('input', { type: 'file', hidden: true, tabindex: '-1', 'aria-hidden': 'true' });
   const fileSummary = h('div', { class: 'file-summary', hidden: true });
   const sourceIssue = h('p', { class: 'field-issue', role: 'alert' });
 
-  const segText = h('button', { class: 'seg__item', type: 'button', onclick: () => setMode('text') }, icon('type', 18), '文本');
-  const segFile = h('button', { class: 'seg__item', type: 'button', onclick: () => setMode('file') }, icon('file', 18), '文件');
-  const seg = isRelay ? null : h('div', { class: 'seg', role: 'group', 'aria-label': '内容类型' }, segText, segFile);
+  const segText = h('button', { class: 'seg__item', type: 'button', onclick: () => setMode('text') }, icon('type', 18), t('seg.text'));
+  const segFile = h('button', { class: 'seg__item', type: 'button', onclick: () => setMode('file') }, icon('file', 18), t('seg.file'));
+  const seg = isRelay ? null : h('div', { class: 'seg', role: 'group', 'aria-label': t('seg.aria') }, segText, segFile);
   const sourcePanel = h('div', { class: 'stack stack--tight' });
 
   const relayCard = relayEntry
@@ -79,20 +82,20 @@ export function createSendView(app, params = {}) {
         h(
           'div',
           null,
-          h('div', { class: 'file-summary__name' }, relayEntry.name || (relayEntry.kind === KIND.FILE ? '未命名文件' : '文本消息')),
-          h('div', { class: 'file-summary__meta' }, `来自暂留区 · ${formatBytes(relayEntry.size)} · 将按下面的保护方式重新生成二维码`),
+          h('div', { class: 'file-summary__name' }, relayEntry.name || (relayEntry.kind === KIND.FILE ? t('kind.unnamed') : t('kind.text'))),
+          h('div', { class: 'file-summary__meta' }, t('send.relayMeta', { size: formatBytes(relayEntry.size) })),
         ),
       )
     : null;
 
   // --- protection, options, summary ----------------------------------------
 
-  const protectionLabel = h('span', { class: 'field__label', id: 'protection-label' }, '保护方式');
+  const protectionLabel = h('span', { class: 'field__label', id: 'protection-label' }, t('word.protection'));
   const protectionSeg = h(
     'div',
     { class: 'seg', role: 'group', 'aria-labelledby': 'protection-label' },
-    ...PROTECTION_OPTIONS.map(([value, label, iconName]) =>
-      h('button', { class: 'seg__item', type: 'button', onclick: () => setProtection(value) }, icon(iconName, 18), label),
+    ...PROTECTION_OPTIONS.map(([value, key, iconName]) =>
+      h('button', { class: 'seg__item', type: 'button', onclick: () => setProtection(value) }, icon(iconName, 18), t(key)),
     ),
   );
   const protectionButtons = [...protectionSeg.children];
@@ -100,13 +103,13 @@ export function createSendView(app, params = {}) {
     'div',
     { class: 'callout callout--warn' },
     icon('alert', 18),
-    h('span', null, '不加密：无需口令，接收端直接扫描。拍到二维码的人可以读出内容，也可以伪造内容。敏感内容请改用「口令加密」。'),
+    h('span', null, t('send.unencryptedWarning')),
   );
 
   const passphrase = createPassphraseField({
     generate: true,
     meter: true,
-    hint: '接收端输入相同的口令即可：不区分大小写，空格和符号可以省略。默认每次生成新的一次性口令。',
+    hint: t('pass.hint.generate'),
     onEnter: start,
   });
   passphrase.value = generatePassphrase();
@@ -114,18 +117,18 @@ export function createSendView(app, params = {}) {
   const sizeSelect = optionSelect(SIZE_OPTIONS, app.settings.qrSize, (value) => {
     app.settings.qrSize = value;
     refresh();
-  }, { label: '二维码尺寸' });
+  }, { label: t('opt.size.label') });
   const eccSelect = optionSelect(ECC_OPTIONS, app.settings.ecc, (value) => {
     app.settings.ecc = value;
     refresh();
-  }, { label: '纠错级别' });
+  }, { label: t('opt.ecc.label') });
   const intervalSelect = optionSelect(INTERVAL_OPTIONS, app.settings.intervalMs, (value) => {
     app.settings.intervalMs = Number(value);
     refresh();
-  }, { label: '切换间隔' });
+  }, { label: t('opt.interval.label') });
 
   const summary = h('dl', { class: 'summary', hidden: true });
-  const startButton = button('开始传输', { variant: 'primary', size: 'lg', iconName: 'send', block: true, disabled: true });
+  const startButton = button(t('send.start'), { variant: 'primary', size: 'lg', iconName: 'send', block: true, disabled: true });
   startButton.addEventListener('click', start);
 
   // --- page ----------------------------------------------------------------
@@ -133,7 +136,7 @@ export function createSendView(app, params = {}) {
   const element = h(
     'div',
     { class: 'view' },
-    h('div', { class: 'view__head' }, backControl(app), h('h1', { text: isRelay ? '转发暂留区内容' : '发送' })),
+    h('div', { class: 'view__head' }, backControl(app), h('h1', { text: isRelay ? t('send.title.relay') : t('send.title') })),
     h('section', { class: 'card stack' }, relayCard, seg, sourcePanel, sourceIssue),
     h(
       'section',
@@ -141,7 +144,7 @@ export function createSendView(app, params = {}) {
       h('div', { class: 'field' }, protectionLabel, protectionSeg),
       clearWarning,
       passphrase.element,
-      h('details', { class: 'options' }, h('summary', { text: '二维码设置' }), h('div', { class: 'options__grid' }, field('二维码尺寸', sizeSelect), field('纠错级别', eccSelect), field('切换间隔', intervalSelect))),
+      h('details', { class: 'options' }, h('summary', { text: t('send.options') }), h('div', { class: 'options__grid' }, field(t('opt.size.label'), sizeSelect), field(t('opt.ecc.label'), eccSelect), field(t('opt.interval.label'), intervalSelect))),
       summary,
       startButton,
     ),
@@ -211,8 +214,8 @@ export function createSendView(app, params = {}) {
         'div',
         { class: 'stack', style: { gap: '4px' } },
         h('div', { class: 'file-summary__name', style: { wordBreak: 'break-all' } }, picked.name),
-        h('div', { class: 'file-summary__meta' }, `${formatBytes(picked.bytes.length)} · 校验码 ${head} ···· ${tail}`),
-        h('div', null, button('更换文件', { size: 'sm', variant: 'ghost', onClick: () => fileInput.click() })),
+        h('div', { class: 'file-summary__meta' }, t('send.file.summaryMeta', { size: formatBytes(picked.bytes.length), head, tail })),
+        h('div', null, button(t('send.file.change'), { size: 'sm', variant: 'ghost', onClick: () => fileInput.click() })),
       ),
     );
   }
@@ -226,7 +229,7 @@ export function createSendView(app, params = {}) {
       picked = null;
     }
     if (file.size > MAX_PLAINTEXT_BYTES) {
-      pickedIssue = `文件过大（${formatBytes(file.size)}），最多 ${formatBytes(MAX_PLAINTEXT_BYTES)}。`;
+      pickedIssue = t('send.file.tooBig', { size: formatBytes(file.size), max: formatBytes(MAX_PLAINTEXT_BYTES) });
       renderSource();
       refresh();
       return;
@@ -243,7 +246,7 @@ export function createSendView(app, params = {}) {
       pickedIssue = null;
     } catch {
       if (token === readToken) {
-        pickedIssue = '无法读取这个文件，请换一个。';
+        pickedIssue = t('send.file.unreadable');
         picked = null;
       }
     }
@@ -284,6 +287,9 @@ export function createSendView(app, params = {}) {
   // The start button follows the passphrase field: symbols on their own leave nothing to send with.
   passphrase.onChange(() => refresh());
 
+  // What a language switch hands back to rebuild this view as it was.
+  if (restore?.text) textArea.value = restore.text;
+
   function currentContent() {
     if (isRelay) {
       return { kind: relayEntry.kind, name: relayEntry.name, bytes: relayEntry.bytes, sha256Hex: relayEntry.sha256 };
@@ -298,8 +304,8 @@ export function createSendView(app, params = {}) {
   /** Works out the frames for the current content, or why it cannot be sent. */
   function assess(content) {
     if (!content) return {};
-    if (content.bytes.length > MAX_PLAINTEXT_BYTES) return { issue: `内容过大，最多 ${formatBytes(MAX_PLAINTEXT_BYTES)}。` };
-    if (content.kind === KIND.TEXT && content.bytes.length > MAX_TEXT_BYTES) return { issue: `文本过长，最多 ${formatBytes(MAX_TEXT_BYTES)}。` };
+    if (content.bytes.length > MAX_PLAINTEXT_BYTES) return { issue: t('send.issue.contentTooBig', { max: formatBytes(MAX_PLAINTEXT_BYTES) }) };
+    if (content.kind === KIND.TEXT && content.bytes.length > MAX_TEXT_BYTES) return { issue: t('send.issue.textTooLong', { max: formatBytes(MAX_TEXT_BYTES) }) };
     // Without a tag to carry, each frame has that much more room.
     const capacity = frameCapacity(presetById(app.settings.qrSize).version, app.settings.ecc, { encrypted: protection === 'passphrase' });
     const maxNameBytes = capacity.plaintextBytes - manifestPlaintextLength(0, 0) - MIN_CHUNK_BYTES;
@@ -311,8 +317,8 @@ export function createSendView(app, params = {}) {
       return {
         issue:
           error.code === 'FRAME_TOO_SMALL'
-            ? '当前二维码尺寸与纠错级别的组合容量不足，请选择更大的尺寸或更低的纠错级别。'
-            : '内容太大：在当前尺寸下需要超过 65535 帧，请选择更大的尺寸。',
+            ? t('send.issue.frameTooSmall')
+            : t('send.issue.tooManyFrames'),
       };
     }
   }
@@ -321,15 +327,15 @@ export function createSendView(app, params = {}) {
     clear(summary);
     const intervalMs = app.settings.intervalMs;
     const cells = [
-      ['保护方式', protection === 'passphrase' ? '口令加密' : '不加密'],
-      ['帧数', String(plan.count)],
-      ['每帧数据', `${plan.chunkSize} 字节`],
-      ['二维码', `${capacity.modules}×${capacity.modules} · 纠错 ${capacity.ecc}`],
-      ['每轮用时', formatDuration(plan.count * intervalMs)],
+      [t('word.protection'), t(protection === 'passphrase' ? 'opt.protection.passphrase' : 'opt.protection.none')],
+      [t('send.summary.frames'), String(plan.count)],
+      [t('send.summary.chunkTerm'), t('send.summary.chunk', { n: plan.chunkSize })],
+      [t('send.summary.qr'), t('send.summary.qrValue', { modules: capacity.modules, ecc: capacity.ecc })],
+      [t('send.summary.round'), formatDuration(plan.count * intervalMs)],
     ];
     if (content.kind === KIND.FILE && content.sha256Hex) {
       const { head, tail } = fingerprintParts(content.sha256Hex);
-      cells.push(['校验码', `${head} ···· ${tail}`]);
+      cells.push([t('word.fingerprint'), `${head} ···· ${tail}`]);
     }
     for (const [term, detail] of cells) {
       summary.append(h('div', null, h('dt', { class: 'summary__dt' }, term), h('dd', { class: 'summary__dd mono' }, detail)));
@@ -368,9 +374,9 @@ export function createSendView(app, params = {}) {
         busy = true;
         startButton.disabled = true;
         const proceed = await app.confirm({
-          title: '口令强度不足',
-          message: `这个口令估算只有约 ${Math.round(strength.bits)} 位强度。拍到二维码的人可以不受限制地反复尝试口令，口令越弱越快被猜中，内容也就会泄露。建议点「生成」换一个一次性口令。仍要用这个口令传输吗？`,
-          confirmLabel: '仍然传输',
+          title: t('send.weak.title'),
+          message: t('send.weak.message', { bits: Math.round(strength.bits) }),
+          confirmLabel: t('send.weak.confirm'),
           danger: true,
         });
         busy = false;
@@ -384,7 +390,7 @@ export function createSendView(app, params = {}) {
     busy = true;
     startButton.disabled = true;
     clear(startButton);
-    startButton.append(icon('send', 18), encrypted ? '正在加密并派生密钥…' : '正在生成二维码…');
+    startButton.append(icon('send', 18), encrypted ? t('send.preparing.encrypted') : t('send.preparing.plain'));
     try {
       const contentFields = { kind: content.kind, name: content.name, bytes: content.bytes, version: presetById(app.settings.qrSize).version, ecc: app.settings.ecc };
       const session = encrypted
@@ -407,11 +413,11 @@ export function createSendView(app, params = {}) {
       });
     } catch (error) {
       clear(startButton);
-      startButton.append(icon('send', 18), '开始传输');
+      startButton.append(icon('send', 18), t('send.start'));
       startButton.disabled = false;
       busy = false;
-      setText(sourceIssue, error instanceof Error && error.message ? `无法开始传输：${error.message}` : '无法开始传输，请重试。');
-      app.toast('无法开始传输', 'danger');
+      setText(sourceIssue, error instanceof Error && error.message ? t('send.fail.reason', { reason: error.message }) : t('send.fail.generic'));
+      app.toast(t('send.fail.toast'), 'danger');
     }
   }
 
@@ -423,6 +429,11 @@ export function createSendView(app, params = {}) {
 
   return {
     element,
+    /** What a language switch needs to rebuild this view with the same content. */
+    snapshot() {
+      if (isRelay || busy) return null;
+      return { text: textArea.value, mode, protection };
+    },
     /** A protection choice made in the settings dialog shows here too, so that what this page
      *  shows is always what will be sent. */
     onSettingsClosed() {

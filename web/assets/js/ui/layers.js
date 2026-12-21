@@ -5,6 +5,7 @@
  */
 
 import { button, h, icon } from './dom.js';
+import { t } from './i18n.js';
 
 function focusable(panel) {
   return [...panel.querySelectorAll('button, input, select, textarea, a[href], [tabindex]:not([tabindex="-1"])')].filter(
@@ -78,7 +79,7 @@ export function createLayers(root) {
 }
 
 /** A confirmation dialog. Resolves true only when the user confirms. */
-export function confirmDialog(layers, { title, message, confirmLabel = '确认', danger = false }) {
+export function confirmDialog(layers, { title, message, confirmLabel = t('act.confirm'), danger = false }) {
   return new Promise((resolve) => {
     let settled = false;
     const finish = (value) => {
@@ -99,7 +100,7 @@ export function confirmDialog(layers, { title, message, confirmLabel = '确认',
             h(
               'div',
               { class: 'dialog__actions' },
-              button('取消', { onClick: close }),
+              button(t('act.cancel'), { onClick: close }),
               button(confirmLabel, {
                 variant: danger ? 'danger' : 'primary',
                 onClick: () => {
@@ -126,7 +127,7 @@ export function createSwitch({ checked, onChange, label }) {
   return el;
 }
 
-export function closeButton(onClick, label = '关闭') {
+export function closeButton(onClick, label = t('act.close')) {
   const el = button('', { variant: 'ghost', class: 'btn--icon', title: label, 'aria-label': label, onClick });
   el.append(icon('close', 20));
   return el;

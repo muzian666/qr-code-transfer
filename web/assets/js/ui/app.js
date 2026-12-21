@@ -11,6 +11,7 @@ import { ReceiverSession } from '../protocol/receiver.js';
 import { DEFAULT_ECC, DEFAULT_SIZE_PRESET } from '../qr/capacity.js';
 import { createDecoder } from '../qr/decode.js';
 import { h, icon, setText } from './dom.js';
+import { getLang, setLang, t } from './i18n.js';
 import { confirmDialog, createLayers } from './layers.js';
 import { DEFAULT_PROTECTION } from './options.js';
 import { setSoundEnabled } from './sound.js';
@@ -59,6 +60,8 @@ export class App {
     /** The passphrase typed on the receive view, so that a wipe clears it too. */
     this.receivePassphrase = null;
     this.view = null;
+    /** Where the page is, so that a language switch can rebuild the same view. */
+    this._lastNav = { name: 'home', params: {} };
     /** A transfer or a scan is running: the idle wipe must not fire. */
     this.busy = false;
     /** The current view holds content that would be lost on reload. */
@@ -75,6 +78,7 @@ export class App {
   }
 
   start() {
+    this._applyDocumentLanguage();
     this._renderHeader();
     this._renderStatusLine();
     this._attachGuard();
@@ -90,6 +94,7 @@ export class App {
     // Cleared here, before the new view is built: a view may hold content from
     // the moment it is built, and the old one must not clear the flag on its way out.
     this.viewDirty = false;
+    this._lastNav = { name, params };
     const next = factory(this, params);
     const previous = this.view;
     this.view = next;
@@ -120,9 +125,9 @@ export class App {
     const count = this.staging.count();
     if (count === 0) return true;
     return this.confirm({
-      title: '清空暂留区',
-      message: `暂留区里的 ${count} 项内容将立即销毁，无法恢复。`,
-      confirmLabel: '清空',
+      title: t('app.clearStaging.title'),
+      message: t('app.clearStaging.message', { count }),
+      confirmLabel: t('app.clearStaging.confirm'),
       danger: true,
     });
   }
@@ -134,6 +139,38 @@ export class App {
   /** The view behind the dialog is told when it closes, in case a setting it shows has changed. */
   openSettings() {
     openSettings(this, () => this.view?.onSettingsClosed?.());
+  }
+
+  /** The header button: switch between English and Chinese, and say so everywhere. */
+  switchLanguage() {
+    setLang(getLang() === 'zh' ? 'en' : 'zh');
+    this._applyLanguage();
+  }
+
+  /**
+   * The words are baked into the interface when it is built. The shell is
+   * rebuilt at once; the start screen and the sending form are cheap to
+   * rebuild and lose nothing, so they are rebuilt too, the form handing its
+   * draft across (see the snapshot in views/send.js). The receive view keeps
+   * what it has already listed, and the stage view must not disturb a running
+   * transfer, so both take on the new language the next time they are built.
+   */
+  _applyLanguage() {
+    this._applyDocumentLanguage();
+    this._renderHeaderStrings();
+    this._renderStatusLine();
+    const { name, params } = this._lastNav;
+    if ((name === 'home' || name === 'send') && !this.busy) {
+      const { restore, ...rest } = params ?? {};
+      const snapshot = this.view?.snapshot?.();
+      this.navigate(name, snapshot ? { ...rest, restore: snapshot } : rest);
+    }
+  }
+
+  /** The language of the document itself: the tab title and the lang attribute. */
+  _applyDocumentLanguage() {
+    document.documentElement.lang = getLang() === 'zh' ? 'zh-CN' : 'en';
+    document.title = t('doc.title');
   }
 
   /** Registers a callback that re-hides sensitive content. Returns its removal. */
@@ -185,13 +222,13 @@ export class App {
 
   async requestWipe() {
     if (!this.hasContent() && !this.busy) {
-      this.toast('当前没有需要清空的内容。', 'info');
+      this.toast(t('app.wipe.nothing'), 'info');
       return;
     }
     const confirmed = await this.confirm({
-      title: '清空全部内容',
-      message: '暂留区、口令和当前输入都会立即销毁，无法恢复。确定要清空吗？',
-      confirmLabel: '全部清空',
+      title: t('app.wipe.title'),
+      message: t('app.wipe.message'),
+      confirmLabel: t('app.wipe.confirm'),
       danger: true,
     });
     if (confirmed) this.wipe('manual');
@@ -201,8 +238,8 @@ export class App {
     this._destroy();
     this.navigate('home');
     this.idleReset();
-    if (reason === 'idle') this.toast('长时间没有操作，已自动清空全部内容。', 'warn');
-    else if (reason === 'manual') this.toast('已清空全部内容。', 'ok');
+    if (reason === 'idle') this.toast(t('app.wipe.idle'), 'warn');
+    else if (reason === 'manual') this.toast(t('app.wipe.done'), 'ok');
   }
 
   _destroy() {
@@ -231,6 +268,7 @@ export class App {
     byId('btn-home').addEventListener('click', () => this.navigate('home'));
     byId('btn-staging').addEventListener('click', () => this.openStaging());
     byId('btn-settings').addEventListener('click', () => this.openSettings());
+    byId('btn-lang').addEventListener('click', () => this.switchLanguage());
     byId('btn-wipe').addEventListener('click', () => void this.requestWipe());
 
     const badge = byId('staging-count');
@@ -241,6 +279,26 @@ export class App {
     };
     renderBadge();
     this.staging.subscribe(renderBadge);
+    this._renderHeaderStrings();
+  }
+
+  /** The words of the header, which the language button rewrites. */
+  _renderHeaderStrings() {
+    const byId = (id) => this.topbar.ownerDocument.getElementById(id);
+    setText(byId('brand-name'), t('brand.name'));
+    setText(byId('brand-tag'), t('brand.tag'));
+    setText(byId('staging-label'), t('top.staging'));
+    setText(byId('settings-label'), t('top.settings'));
+    setText(byId('wipe-label'), t('top.wipe'));
+    setText(byId('lang-label'), t('top.language'));
+    const home = byId('btn-home');
+    home.title = t('brand.homeTitle');
+    home.setAttribute('aria-label', t('brand.homeAria'));
+    byId('btn-staging').title = t('top.stagingTitle');
+    byId('btn-settings').title = t('top.settings');
+    byId('btn-lang').title = t('top.languageTitle');
+    byId('btn-wipe').title = t('top.wipeTitle');
+    this.topbar.querySelector('.topbar__actions')?.setAttribute('aria-label', t('top.actions'));
   }
 
   _renderStatusLine() {
@@ -248,15 +306,15 @@ export class App {
     const camera = Boolean(navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function');
     let context;
     if (!secure) {
-      context = '非安全上下文：请通过 localhost 或 HTTPS 访问，否则浏览器不允许使用摄像头';
+      context = t('status.insecure');
       this.statusline.classList.add('statusline--warn');
     } else if (!camera) {
-      context = '当前浏览器不支持调用摄像头，可用图片识别';
+      context = t('status.noCamera');
     } else {
-      context = '安全上下文 · 摄像头可用';
+      context = t('status.ok');
     }
     const item = (text) => h('span', { class: 'statusline__item' }, h('span', { class: 'statusline__dot' }), text);
-    this.statusline.append(item(context), item('内容只在内存中处理'), item('刷新或关闭页面即销毁'));
+    this.statusline.replaceChildren(item(context), item(t('status.memory')), item(t('status.volatile')));
   }
 
   // --- guards ------------------------------------------------------------------
@@ -300,7 +358,7 @@ export class App {
     }
     if (limit - idle <= IDLE_WARN_BEFORE_MS && !this._idleWarned) {
       this._idleWarned = true;
-      this.toast('再有 1 分钟没有操作，将自动清空全部内容。', 'warn', 8000);
+      this.toast(t('app.idleWarn'), 'warn', 8000);
     }
   }
 }

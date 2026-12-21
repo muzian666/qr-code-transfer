@@ -13,11 +13,12 @@
 
 import { estimateStrength, generatePassphrase, normalizePassphrase, SYMBOLS_ONLY_ISSUE } from '../protocol/passphrase.js';
 import { button, clear, h, icon, setText } from './dom.js';
+import { t } from './i18n.js';
 
 let fieldSeq = 0;
 
 export function createPassphraseField({
-  label = '口令',
+  label = t('pass.label'),
   hint = '',
   generate = false,
   meter = false,
@@ -28,7 +29,7 @@ export function createPassphraseField({
   fieldSeq += 1;
   const inputId = `passfield-${fieldSeq}`;
   let revealed = false;
-  /** @type {string | null} what the page has reported about the last attempt */
+  /** @type {string | null} what the page has reported about the last attempt, already in words */
   let externalError = null;
   /** @type {string | null} a neutral hint that stands in for a complaint */
   let note = null;
@@ -45,15 +46,15 @@ export function createPassphraseField({
     autocomplete: 'off',
     spellcheck: false,
     autocapitalize: 'characters',
-    placeholder: placeholder || (generate ? '点击「生成」创建一次性口令' : '输入发送端屏幕上显示的口令'),
+    placeholder: placeholder || (generate ? t('pass.placeholder.generate') : t('pass.placeholder.type')),
     'data-1p-ignore': '',
     'data-lpignore': 'true',
     'data-bwignore': '',
   });
 
-  const eyeButton = button('显示', { size: 'sm' });
-  eyeButton.setAttribute('aria-label', '显示或隐藏口令');
-  eyeButton.setAttribute('title', '显示 / 隐藏');
+  const eyeButton = button(t('act.show'), { size: 'sm' });
+  eyeButton.setAttribute('aria-label', t('pass.eye.aria'));
+  eyeButton.setAttribute('title', t('pass.eye.title'));
 
   const bars = [1, 2, 3, 4].map(() => h('span', { class: 'strength__bar' }));
   const strengthLabel = h('span', { class: 'strength__text' });
@@ -63,8 +64,8 @@ export function createPassphraseField({
 
   const rowChildren = [input, eyeButton];
   if (generate) {
-    const generateButton = button('生成', { size: 'sm', iconName: 'refresh' });
-    generateButton.setAttribute('title', '生成新的随机一次性口令（约 79 位熵）');
+    const generateButton = button(t('pass.generate'), { size: 'sm', iconName: 'refresh' });
+    generateButton.setAttribute('title', t('pass.generate.title'));
     generateButton.addEventListener('click', () => {
       api.value = generatePassphrase();
       api.reveal();
@@ -89,7 +90,7 @@ export function createPassphraseField({
 
   function renderEye() {
     clear(eyeButton);
-    eyeButton.append(icon(revealed ? 'eye-off' : 'eye', 16), revealed ? '隐藏' : '显示');
+    eyeButton.append(icon(revealed ? 'eye-off' : 'eye', 16), revealed ? t('act.hide') : t('act.show'));
   }
 
   function toggleReveal() {
@@ -105,13 +106,14 @@ export function createPassphraseField({
     // A weak passphrase is warned about, not refused: the transfer may start
     // once the operator has confirmed that they know the risk.
     const warning = (meter && value && !strengthInfo.acceptable ? strengthInfo.issue : null) ?? (typed && !value ? SYMBOLS_ONLY_ISSUE : null);
+    const warningText = warning ? t(warning.key, warning.params) : null;
     strength.dataset.score = String(value ? strengthInfo.score : 0);
-    setText(strengthLabel, value ? `${strengthInfo.label} · 约 ${Math.round(strengthInfo.bits)} 位` : '');
+    setText(strengthLabel, value ? t('pass.strengthLine', { label: t(strengthInfo.label), bits: Math.round(strengthInfo.bits) }) : '');
     let message = externalError;
-    if (!message && warning) message = warning;
+    if (!message && warningText) message = warningText;
     if (!message && note) message = note;
     input.classList.toggle('input--error', Boolean(externalError));
-    issue.classList.toggle('field-issue--warn', !externalError && warning !== null && message === warning);
+    issue.classList.toggle('field-issue--warn', !externalError && warningText !== null && message === warningText);
     setText(issue, message ?? '');
   }
 

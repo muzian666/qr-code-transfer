@@ -1,5 +1,7 @@
 /** Human-readable sizes, durations and hashes. */
 
+import { t } from './i18n.js';
+
 const UNITS = ['B', 'KB', 'MB', 'GB'];
 
 export function formatBytes(n) {
@@ -15,10 +17,10 @@ export function formatBytes(n) {
 
 export function formatDuration(ms) {
   const total = Math.max(1, Math.ceil(ms / 1000));
-  if (total < 60) return `${total} 秒`;
+  if (total < 60) return t('dur.s', { n: total });
   const minutes = Math.floor(total / 60);
-  if (minutes < 60) return total % 60 ? `${minutes} 分 ${total % 60} 秒` : `${minutes} 分钟`;
-  return `${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分`;
+  if (minutes < 60) return total % 60 ? t('dur.ms', { m: minutes, s: total % 60 }) : t('dur.m', { m: minutes });
+  return t('dur.h', { h: Math.floor(minutes / 60), m: minutes % 60 });
 }
 
 /** Hours and minutes of a timestamp, in local time. */

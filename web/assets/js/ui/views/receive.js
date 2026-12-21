@@ -15,25 +15,28 @@ import { CameraError, CameraScanner } from '../../qr/camera.js';
 import { decodeImageFiles } from '../../qr/images.js';
 import { wipe } from '../../util/bytes.js';
 import { button, clear, h, icon, setHidden, setText } from '../dom.js';
+import { t } from '../i18n.js';
 import { createItemCard } from '../item-card.js';
 import { createPassphraseField } from '../passphrase-field.js';
 import { playTone } from '../sound.js';
 
-const NOTICE_TEXT = {
-  'unsupported-version': '扫到的二维码来自更新版本的隔网传码，请升级本机的程序。',
-  'unsupported-kdf': '扫到的二维码来自更新版本的隔网传码，或用了本机不支持的保护方式。请升级本机的程序。',
-  busy: '同时在接收的传输太多，已忽略新的二维码。',
-  'derivation-throttled': '识别到过多不同的二维码，已暂停新的解密尝试，请稍候再试。',
-  'malformed-frame': '扫到一个不成形的未加密二维码，已忽略。它不影响正在接收的传输。',
+/** The codes' advisory remarks, as keys of the string table. */
+const NOTICE_KEYS = {
+  'unsupported-version': 'notice.unsupportedVersion',
+  'unsupported-kdf': 'notice.unsupportedKdf',
+  busy: 'notice.busy',
+  'derivation-throttled': 'notice.derivationThrottled',
+  'malformed-frame': 'notice.malformedFrame',
 };
 
-const ERROR_TEXT = {
-  'key-derivation-failed': '解密准备失败，请重新扫描。',
-  malformed: '收到的数据格式不正确，已丢弃这次传输。',
-  inconsistent: '二维码帧与所属的传输不一致，已丢弃这次传输。',
-  'too-large': '内容超过接收上限（64 MB），已放弃。',
-  'size-mismatch': '校验失败：内容长度与清单不符，已丢弃。请重新传输。',
-  'hash-mismatch': '校验失败：内容与清单不一致，已丢弃。请重新传输。',
+/** The reasons a transfer can be dropped, as keys of the string table. */
+const ERROR_KEYS = {
+  'key-derivation-failed': 'receive.error.derivationFailed',
+  malformed: 'receive.error.malformed',
+  inconsistent: 'receive.error.inconsistent',
+  'too-large': 'receive.error.tooLarge',
+  'size-mismatch': 'receive.error.sizeMismatch',
+  'hash-mismatch': 'receive.error.hashMismatch',
 };
 
   const NOTICE_INTERVAL_MS = 8000;
@@ -57,9 +60,7 @@ export function createReceiveView(app) {
   // --- controls ------------------------------------------------------------
 
   const passphrase = createPassphraseField({
-    hint: camera
-      ? '未加密的二维码无需口令，直接扫描即可。加密的二维码需要输入发送端的口令：不区分大小写，空格和符号可以省略。可以先开始扫描，识别到后再输入，按回车确认。'
-      : '当前访问方式无法调用摄像头，可用「识别二维码图片」。未加密的二维码无需口令；加密的二维码不区分大小写，输入后按回车确认。',
+    hint: camera ? t('receive.passHint.camera') : t('receive.passHint.noCamera'),
     // The receiver acts on a committed value only, so a half-typed passphrase is never tried.
     onCommit: applyPassphrase,
   });
@@ -77,13 +78,13 @@ export function createReceiveView(app) {
       h('span', { class: 'scan__corner scan__corner--bl' }),
       h('span', { class: 'scan__corner scan__corner--br' }),
     ),
-    h('div', { class: 'scan__hint' }, '将二维码对准画面中央的方框'),
+    h('div', { class: 'scan__hint' }, t('receive.scanHint')),
   );
 
-  const startButton = button('开始扫描', { variant: 'primary', size: 'lg', iconName: 'scan', onClick: () => void startScanning() });
-  const stopButton = button('停止扫描', { iconName: 'stop', onClick: () => stopScanning(), hidden: true });
+  const startButton = button(t('receive.startScan'), { variant: 'primary', size: 'lg', iconName: 'scan', onClick: () => void startScanning() });
+  const stopButton = button(t('receive.stopScan'), { iconName: 'stop', onClick: () => stopScanning(), hidden: true });
   const imageInput = h('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true, tabindex: '-1', 'aria-hidden': 'true' });
-  const imageButton = button('识别二维码图片', { iconName: 'image', onClick: () => imageInput.click() });
+  const imageButton = button(t('receive.fromImages'), { iconName: 'image', onClick: () => imageInput.click() });
   const engineLabel = h('span', { class: 'field__hint' });
   const status = h('div', { class: 'stack stack--tight' });
   const progressTitle = h('strong');
@@ -103,8 +104,8 @@ export function createReceiveView(app) {
     h(
       'div',
       { class: 'view__head' },
-      button('返回', { variant: 'ghost', class: 'btn--back', iconName: 'arrow-left', onClick: () => app.navigate('home') }),
-      h('h1', { text: '接收' }),
+      button(t('act.back'), { variant: 'ghost', class: 'btn--back', iconName: 'arrow-left', onClick: () => app.navigate('home') }),
+      h('h1', { text: t('receive.title') }),
     ),
     h(
       'section',
@@ -157,18 +158,20 @@ export function createReceiveView(app) {
     }
     setHidden(progressBox, false);
     // Until the first frame arrives nothing says whether this is a text or a file.
-    const label = !transfer.hasManifest ? '新的传输' : transfer.kind === KIND.FILE ? transfer.name || '文件' : '文本';
+    const label = !transfer.hasManifest ? t('kind.newTransfer') : transfer.kind === KIND.FILE ? transfer.name || t('kind.file') : t('kind.text');
     let title = label;
     // A transfer that is not encrypted waits for no passphrase, whatever state it is in.
     if (transfer.kdfId !== KDF_IDS.NONE) {
-      if (transfer.state === TRANSFER_STATE.DERIVING) title = `${label} · 正在派生密钥`;
-      else if (transfer.state === TRANSFER_STATE.AWAITING) title = `${label} · 等待输入口令`;
-      else if (transfer.state === TRANSFER_STATE.REJECTED) title = `${label} · 口令不正确`;
+      if (transfer.state === TRANSFER_STATE.DERIVING) title = t('receive.progress.deriving', { label });
+      else if (transfer.state === TRANSFER_STATE.AWAITING) title = t('receive.progress.awaiting', { label });
+      else if (transfer.state === TRANSFER_STATE.REJECTED) title = t('receive.progress.rejected', { label });
     }
     setText(progressTitle, title);
     setText(
       progressCount,
-      transfer.hasManifest ? `${transfer.receivedDataFrames} / ${transfer.totalDataFrames} 段` : `已收到 ${transfer.receivedDataFrames} 段 · 等待首帧`,
+      transfer.hasManifest
+        ? t('receive.progress.count', { got: transfer.receivedDataFrames, total: transfer.totalDataFrames })
+        : t('receive.progress.waiting', { got: transfer.receivedDataFrames }),
     );
     progressBar.style.width = `${Math.round(transfer.progress * 100)}%`;
   }
@@ -179,7 +182,7 @@ export function createReceiveView(app) {
       entry = app.staging.add({ kind: item.kind, name: item.name, bytes: item.bytes, sha256: item.sha256, verified: false, encrypted: item.encrypted });
     } catch {
       wipe(item.bytes);
-      setStatus('danger', '暂留区已满，请先打开暂留区清理，再重新接收。');
+      setStatus('danger', t('receive.stagingFull'));
       return;
     }
     const card = createItemCard(app, entry.id);
@@ -193,19 +196,20 @@ export function createReceiveView(app) {
       entry.encrypted ? 'ok' : 'warn',
       !entry.encrypted
         ? entry.kind === KIND.FILE
-          ? '接收完成，但这次传输没有加密：拍到二维码的人都能读到它。请对照发送端核对校验码，通过后再下载。'
-          : '接收完成，但这次传输没有加密：内容可能是任何人出示的。请对照发送端核对校验码，再复制或转发。'
+          ? t('receive.done.plain.file')
+          : t('receive.done.plain.text')
         : entry.kind === KIND.FILE
-          ? '接收完成。请对照发送端核对校验码，通过后即可下载。'
-          : '接收完成。可以复制，或转发给下一台设备。',
+          ? t('receive.done.encrypted.file')
+          : t('receive.done.encrypted.text'),
     );
     if (app.settings.sound) playTone('success');
     updateDirty();
   }
 
   function onNotice(code) {
-    const text = NOTICE_TEXT[code];
-    if (!text) return;
+    const key = NOTICE_KEYS[code];
+    if (!key) return;
+    const text = t(key);
     const now = Date.now();
     if (now - (noticeAt.get(code) ?? 0) < NOTICE_INTERVAL_MS) return;
     noticeAt.set(code, now);
@@ -228,7 +232,7 @@ export function createReceiveView(app) {
     passphrase.clearError();
     if (value) {
       hadPassphrase = true;
-      passphrase.setNote('口令已确认，等待识别二维码。');
+      passphrase.setNote(t('receive.pass.confirmed'));
     }
   }
 
@@ -240,13 +244,13 @@ export function createReceiveView(app) {
    * @param {{ transferId: string }} payload
    */
   function onPassphraseRejected({ transferId }) {
-    const legacy = receiver.snapshot().some((t) => t.id === transferId && t.kdfId === KDF_IDS.ARGON2ID_V1);
-    passphrase.showError(legacy ? '口令不正确。这次传输来自旧版本，请照发送端屏幕原样输入，然后按回车。' : '口令不正确。请对照发送端重新输入，然后按回车。');
+    const legacy = receiver.snapshot().some((transfer) => transfer.id === transferId && transfer.kdfId === KDF_IDS.ARGON2ID_V1);
+    passphrase.showError(legacy ? t('receive.pass.wrong.legacy') : t('receive.pass.wrong'));
     setStatus(
       'danger',
       legacy
-        ? '口令不正确，未能解密。旧版本的传输区分大小写和符号，请与发送端的口令逐字一致。'
-        : '口令不正确，未能解密。请对照发送端重新输入；不区分大小写，空格和符号可以省略。',
+        ? t('receive.pass.wrong.legacy.status')
+        : t('receive.pass.wrong.status'),
     );
     if (app.settings.sound) playTone('error');
   }
@@ -255,7 +259,7 @@ export function createReceiveView(app) {
 
   cleanups.push(
     receiver.on('passphrase-required', () => {
-      passphrase.setNote(hadPassphrase ? '识别到新的加密传输，请输入它的口令。' : '已识别到加密二维码，请输入口令并按回车。');
+      passphrase.setNote(hadPassphrase ? t('receive.pass.required.new') : t('receive.pass.required.first'));
       if (document.activeElement !== passphrase.input) passphrase.focus();
     }),
   );
@@ -269,7 +273,7 @@ export function createReceiveView(app) {
   cleanups.push(
     receiver.on('error', ({ code }) => {
       if (app.settings.sound) playTone('error');
-      setStatus('danger', ERROR_TEXT[code] ?? '接收失败，已丢弃这次传输。请重新传输。');
+      setStatus('danger', ERROR_KEYS[code] ? t(ERROR_KEYS[code]) : t('receive.error.generic'));
       setHidden(progressBox, true);
       updateDirty();
     }),
@@ -285,7 +289,7 @@ export function createReceiveView(app) {
       return;
     }
     void app.decoder.ready().then((engine) => {
-      setText(engineLabel, `识别引擎：${engine === 'native' ? '系统原生' : '内置解码器'}`);
+      setText(engineLabel, t('receive.engine', { engine: engine === 'native' ? t('receive.engine.native') : t('receive.engine.bundled') }));
     });
   }
 
@@ -303,7 +307,7 @@ export function createReceiveView(app) {
     if (scanner || disposed) return;
     startButton.disabled = true;
     clear(startButton);
-    startButton.append(icon('scan', 18), '正在打开摄像头…');
+    startButton.append(icon('scan', 18), t('receive.openingCamera'));
     setStatus(null);
     try {
       const started = await CameraScanner.start({ video, onText, onEnd: onCameraEnd });
@@ -316,11 +320,11 @@ export function createReceiveView(app) {
     } catch (error) {
       if (disposed) return;
       if (app.settings.sound) playTone('error');
-      setStatus('danger', error instanceof CameraError ? error.message : '无法打开摄像头。');
+      setStatus('danger', error instanceof CameraError ? t(`camera.${error.code}`) : t('receive.camera.failed'));
     }
     setHidden(scanBox, scanner === null);
     clear(startButton);
-    startButton.append(icon('scan', 18), '开始扫描');
+    startButton.append(icon('scan', 18), t('receive.startScan'));
     startButton.disabled = false;
     renderButtons();
     renderEngine(scanner !== null);
@@ -343,7 +347,7 @@ export function createReceiveView(app) {
     renderButtons();
     renderEngine(false);
     app.setBusy(false);
-    setStatus('warn', '摄像头已断开。如需继续，请重新开始扫描。');
+    setStatus('warn', t('receive.camera.disconnected'));
   }
 
   // The buttons above carry their click handlers; only the hidden file input needs one.
@@ -360,7 +364,7 @@ export function createReceiveView(app) {
       for (let attempt = 0; attempt < 3; attempt += 1) {
         for (const text of texts) await receiver.ingestText(text);
       }
-      if (texts.length === 0) setStatus('warn', '图片里没有识别到二维码。请换一张更清晰的图片。');
+      if (texts.length === 0) setStatus('warn', t('receive.noImages'));
     } finally {
       imageButton.disabled = false;
     }
@@ -368,7 +372,7 @@ export function createReceiveView(app) {
 
   if (!camera) {
     setHidden(startButton, true);
-    setStatus('warn', '当前页面无法调用摄像头。请通过 localhost 或 HTTPS 打开，或改用「识别二维码图片」。');
+    setStatus('warn', t('receive.noCamera'));
   }
   const offMask = app.addMask(() => passphrase.mask());
 

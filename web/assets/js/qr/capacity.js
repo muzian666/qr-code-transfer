@@ -31,12 +31,13 @@ export const DATA_CODEWORDS = Object.freeze([
   [2434, 1914, 1354, 1054], [2566, 1992, 1426, 1096], [2702, 2102, 1502, 1142], [2812, 2216, 1582, 1222], [2956, 2334, 1666, 1276],
 ]);
 
+/** The sizes offered in the interface; their display words live in ui/i18n.js (`opt.size.*`). */
 export const SIZE_PRESETS = Object.freeze([
-  { id: 'xs', label: '小', version: 10, blurb: '57×57，适合小屏幕' },
-  { id: 's', label: '中', version: 15, blurb: '77×77' },
-  { id: 'm', label: '大', version: 20, blurb: '97×97，推荐' },
-  { id: 'l', label: '特大', version: 26, blurb: '121×121' },
-  { id: 'xl', label: '最大', version: 40, blurb: '177×177，需要高清摄像头' },
+  { id: 'xs', version: 10 },
+  { id: 's', version: 15 },
+  { id: 'm', version: 20 },
+  { id: 'l', version: 26 },
+  { id: 'xl', version: 40 },
 ]);
 export const DEFAULT_SIZE_PRESET = 'm';
 export const DEFAULT_ECC = 'M';

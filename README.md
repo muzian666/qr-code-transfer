@@ -84,6 +84,14 @@ Notes:
 
 ## Usage
 
+### Interface language
+
+The interface comes in English and Chinese. It opens in the browser's language, and the header button (`EN` / `中文`)
+switches between the two on the spot: the shell and the start or sending screen are rebuilt at once (a draft on the
+sending form survives), while the receive and sending-stage screens pick the new language up the next time they are
+opened, so that a scan or a running transfer is never disturbed. Like every setting, the choice is held in memory
+only — a refresh returns to the browser's language.
+
 ### Sending
 
 1. Pick "Send" on the home page, then choose **text** (paste the content) or **file** (pick or drag).

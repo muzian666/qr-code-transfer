@@ -81,7 +81,7 @@ export function openStaging(app) {
           closeButton(close),
         ),
         h('div', { class: 'drawer__body' }, list),
-        h('div', { class: 'drawer__foot' }, '内容只保存在内存中，刷新或关闭页面即销毁。转发时会要求设置新的口令。'),
+        h('div', { class: 'drawer__foot' }, '内容只保存在内存中，刷新或关闭页面即销毁。转发时可以重新选择是否加密。'),
       );
 
       render();

@@ -7,7 +7,7 @@
  * encoder for all 160 combinations in the test suite.
  */
 
-import { FRAME_FIXED_OVERHEAD, MIN_FRAME_LEN } from '../protocol/frame.js';
+import { HEADER_LEN, MIN_PLAINTEXT_LEN, TAG_LEN } from '../protocol/frame.js';
 import { ENCRYPTED_HEADER_LEN, manifestPlaintextLength } from '../protocol/message.js';
 import { base45MaxBytes } from '../util/base45.js';
 
@@ -55,15 +55,20 @@ export function alphanumericChars(version, ecc) {
   return Math.floor(bits / 11) * 2 + (bits % 11 >= 6 ? 1 : 0);
 }
 
-/** What one frame can carry for a QR version and error-correction level. */
-export function frameCapacity(version, ecc) {
+/**
+ * What one frame can carry for a QR version and error-correction level.
+ * An encrypted frame ends with its 16-byte authentication tag; an unencrypted
+ * one does not, so the same code carries that much more for it.
+ */
+export function frameCapacity(version, ecc, { encrypted = true } = {}) {
   const chars = alphanumericChars(version, ecc);
   const frameBytes = base45MaxBytes(chars);
-  const plaintextBytes = frameBytes - FRAME_FIXED_OVERHEAD;
-  if (plaintextBytes < MIN_FRAME_LEN - FRAME_FIXED_OVERHEAD) throw new RangeError('capacity too small');
+  const plaintextBytes = frameBytes - HEADER_LEN - (encrypted ? TAG_LEN : 0);
+  if (plaintextBytes < MIN_PLAINTEXT_LEN) throw new RangeError('capacity too small');
   return Object.freeze({
     version,
     ecc,
+    encrypted,
     modules: version * 4 + 17,
     chars,
     frameBytes,

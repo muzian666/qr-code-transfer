@@ -1,7 +1,11 @@
 /**
- * Receive: scan QR codes with the camera (or from images), decrypt them with
- * the passphrase, and hand the result to the staging area after the user has
- * compared the checksum with the sending screen.
+ * Receive: scan QR codes with the camera (or from images), open the frames with
+ * the passphrase when they are encrypted, and hand the result to the staging
+ * area after the user has compared the checksum with the sending screen.
+ *
+ * A transfer without a passphrase needs none here: its frames are read as they
+ * are. What arrives that way is marked as unencrypted, on this page and on the
+ * item, because nothing shows where it came from.
  */
 
 import { KDF_IDS } from '../../protocol/frame.js';
@@ -17,9 +21,10 @@ import { playTone } from '../sound.js';
 
 const NOTICE_TEXT = {
   'unsupported-version': '扫到的二维码来自更新版本的隔网传码，请升级本机的程序。',
-  'unsupported-kdf': '扫到的二维码使用了本机不支持的密钥派生方式。',
+  'unsupported-kdf': '扫到的二维码来自更新版本的隔网传码，或用了本机不支持的保护方式。请升级本机的程序。',
   busy: '同时在接收的传输太多，已忽略新的二维码。',
   'derivation-throttled': '识别到过多不同的二维码，已暂停新的解密尝试，请稍候再试。',
+  'malformed-frame': '扫到一个不成形的未加密二维码，已忽略。它不影响正在接收的传输。',
 };
 
 const ERROR_TEXT = {
@@ -53,8 +58,8 @@ export function createReceiveView(app) {
 
   const passphrase = createPassphraseField({
     hint: camera
-      ? '不区分大小写，空格和符号可以省略。可以先开始扫描，识别到二维码后再输入，按回车确认。'
-      : '当前访问方式无法调用摄像头，可用「识别二维码图片」。口令不区分大小写，输入后按回车确认。',
+      ? '未加密的二维码无需口令，直接扫描即可。加密的二维码需要输入发送端的口令：不区分大小写，空格和符号可以省略。可以先开始扫描，识别到后再输入，按回车确认。'
+      : '当前访问方式无法调用摄像头，可用「识别二维码图片」。未加密的二维码无需口令；加密的二维码不区分大小写，输入后按回车确认。',
     // The receiver acts on a committed value only, so a half-typed passphrase is never tried.
     onCommit: applyPassphrase,
   });
@@ -154,9 +159,12 @@ export function createReceiveView(app) {
     // Until the first frame arrives nothing says whether this is a text or a file.
     const label = !transfer.hasManifest ? '新的传输' : transfer.kind === KIND.FILE ? transfer.name || '文件' : '文本';
     let title = label;
-    if (transfer.state === TRANSFER_STATE.DERIVING) title = `${label} · 正在派生密钥`;
-    else if (transfer.state === TRANSFER_STATE.AWAITING) title = `${label} · 等待输入口令`;
-    else if (transfer.state === TRANSFER_STATE.REJECTED) title = `${label} · 口令不正确`;
+    // A transfer that is not encrypted waits for no passphrase, whatever state it is in.
+    if (transfer.kdfId !== KDF_IDS.NONE) {
+      if (transfer.state === TRANSFER_STATE.DERIVING) title = `${label} · 正在派生密钥`;
+      else if (transfer.state === TRANSFER_STATE.AWAITING) title = `${label} · 等待输入口令`;
+      else if (transfer.state === TRANSFER_STATE.REJECTED) title = `${label} · 口令不正确`;
+    }
     setText(progressTitle, title);
     setText(
       progressCount,
@@ -168,7 +176,7 @@ export function createReceiveView(app) {
   function onItem(item) {
     let entry;
     try {
-      entry = app.staging.add({ kind: item.kind, name: item.name, bytes: item.bytes, sha256: item.sha256, verified: false });
+      entry = app.staging.add({ kind: item.kind, name: item.name, bytes: item.bytes, sha256: item.sha256, verified: false, encrypted: item.encrypted });
     } catch {
       wipe(item.bytes);
       setStatus('danger', '暂留区已满，请先打开暂留区清理，再重新接收。');
@@ -178,11 +186,18 @@ export function createReceiveView(app) {
     cards.set(entry.id, card);
     results.prepend(card.element);
     setHidden(progressBox, true);
+    // What arrived without a passphrase could have been put there by anyone who
+    // could show a code to the camera. The checksum is the only thing that ties
+    // it to the sending screen, so it is asked for here.
     setStatus(
-      'ok',
-      entry.kind === KIND.FILE
-        ? '接收完成。请对照发送端核对校验码，通过后即可下载。'
-        : '接收完成。可以复制，或转发给下一台设备。',
+      entry.encrypted ? 'ok' : 'warn',
+      !entry.encrypted
+        ? entry.kind === KIND.FILE
+          ? '接收完成，但这次传输没有加密：拍到二维码的人都能读到它。请对照发送端核对校验码，通过后再下载。'
+          : '接收完成，但这次传输没有加密：内容可能是任何人出示的。请对照发送端核对校验码，再复制或转发。'
+        : entry.kind === KIND.FILE
+          ? '接收完成。请对照发送端核对校验码，通过后即可下载。'
+          : '接收完成。可以复制，或转发给下一台设备。',
     );
     if (app.settings.sound) playTone('success');
     updateDirty();

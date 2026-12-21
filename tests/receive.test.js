@@ -223,6 +223,118 @@ test('a wrong passphrase is reported, and the right one then completes', async (
   assert.deepEqual(app.staging.list()[0].bytes, encode(MESSAGE));
 });
 
+test('a transfer that was not encrypted arrives with no passphrase at all, and is marked as such', async (t) => {
+  const sent = await sendFrom((device) => sendText(device, MESSAGE, { encrypted: false }));
+  assert.equal(sent.passphrase, null);
+
+  const device = openDevice();
+  t.after(() => device.environment.dispose());
+  const { app, document } = device;
+  await startCamera(device, { frames: sent.frames });
+  assert.equal(app.receivePassphrase, null, 'no passphrase was given');
+  const card = await receivedItem(document);
+  stopCamera(document);
+  assert.deepEqual(app.staging.list()[0].bytes, encode(MESSAGE));
+  // Received as anything else is, and marked, because nothing but the checksum says where it came from.
+  assert.equal(app.staging.list()[0].encrypted, false);
+  assert.equal(textIn(card.querySelector('.item__title')), '文本消息');
+  const chips = () => [...card.querySelectorAll('.chip')].map((chip) => squeezed(chip));
+  assert.deepEqual(chips(), ['未加密']);
+  assert.ok(notices(document).some((notice) => notice.includes('这次传输没有加密')), 'said out loud');
+  assert.ok(squeezed(document.querySelector('#main .callout--warn')).includes('核对校验码'));
+  assert.ok(textIn(card.querySelector('details summary')).includes('未加密'), 'and the checksum is recommended');
+
+  // The checksum still checks it against the sending screen, and is then shown as done.
+  const digest = sha256Hex(encode(MESSAGE));
+  click(buttonNamed(card, '显示'));
+  assert.equal(card.querySelector('textarea').value, MESSAGE);
+  card.querySelector('details').open = true;
+  card.querySelector('details').dispatchEvent(new StandInEvent('toggle'));
+  enterCheck(card, digest.slice(0, 4), digest.slice(-4));
+  click(buttonNamed(card, '确认'));
+  assert.deepEqual(chips(), ['未加密', '已核对']);
+  assert.equal(app.staging.list()[0].verified, true);
+
+  // The staging area lists it with the same mark.
+  headerButton(document, 'btn-staging');
+  assert.equal(textIn(document.querySelector('#layer-root .drawer .item .chip--warn')), '未加密');
+  press(document.activeElement, 'Escape');
+});
+
+test('what was encrypted is not marked, and a passphrase already typed does not get in the way of what was not', async (t) => {
+  const sealed = await sendFrom((device) => sendText(device, '加密的那一段'));
+  const clear = await sendFrom((device) => sendText(device, '没有加密的那一段', { encrypted: false }));
+
+  const device = openDevice();
+  t.after(() => device.environment.dispose());
+  const { app, document } = device;
+  await startCamera(device, { passphrase: sealed.passphrase, frames: sealed.frames });
+  await receivedItem(document);
+  assert.equal(app.staging.list()[0].encrypted, true);
+  assert.equal(document.querySelector('#main .item .chip--warn'), null, 'nothing to warn about');
+  assert.equal(textIn(document.querySelector('#main .callout--ok')), '接收完成。可以复制，或转发给下一台设备。');
+
+  // The passphrase is still in use. A transfer that needs none is not asked about it.
+  stopCamera(document);
+  await scanCodes(device, clear.frames);
+  await waitFor(() => app.staging.count() === 2, 'the unencrypted transfer to arrive');
+  stopCamera(document);
+  assert.equal(app.staging.count(), 2);
+  assert.equal(app.staging.list()[0].encrypted, false);
+  assert.deepEqual(app.staging.list()[0].bytes, encode('没有加密的那一段'));
+  assert.equal(app.receivePassphrase, sealed.passphrase.replaceAll('-', ''), 'the passphrase is where it was left');
+  assert.equal(app.receiver.snapshot().some((transfer) => transfer.error), false);
+});
+
+test('a file that was not encrypted still waits for the checksum before it can be downloaded', async (t) => {
+  const bytes = new Uint8Array(3000).map((_, i) => (i * 7 + 3) % 251);
+  const file = new File([bytes], '钱包地址 备份.txt', { type: 'text/plain' });
+  const sent = await sendFrom((device) => sendFile(device, file, { encrypted: false }));
+  const digest = sha256Hex(bytes);
+
+  const device = openDevice();
+  t.after(() => device.environment.dispose());
+  const { app, document, environment } = device;
+  await startCamera(device, { frames: sent.frames });
+  const card = await receivedItem(document);
+  stopCamera(document);
+  assert.equal(findButton(card, '下载文件'), null, 'nothing can be downloaded before the check');
+  const chips = () => [...card.querySelectorAll('.chip')].map((chip) => squeezed(chip));
+  assert.deepEqual(chips(), ['未加密', '待核对']);
+  click(buttonNamed(card, '核对校验码'));
+  enterCheck(card, digest.slice(0, 4), digest.slice(-4));
+  click(buttonNamed(card, '确认'));
+  assert.deepEqual(chips(), ['未加密', '已核对']);
+  click(buttonNamed(card, '下载文件'));
+  assert.deepEqual(new Uint8Array(await environment.downloads[0].arrayBuffer()), bytes);
+});
+
+test('a forwarded item goes out the same way by default: with no passphrase unless one is asked for', async (t) => {
+  const sent = await sendFrom((device) => sendText(device, MESSAGE, { encrypted: false }));
+  const device = openDevice();
+  t.after(() => device.environment.dispose());
+  const { document } = device;
+  await startCamera(device, { frames: sent.frames });
+  const card = await receivedItem(document);
+  stopCamera(document);
+  click(buttonNamed(card, '转发'));
+  const view = document.querySelector('#main .view');
+  assert.equal(view.querySelector('.passfield').hidden, true, 'nothing is asked for');
+  assert.equal(view.querySelector('.callout--warn').hidden, false, 'and the page says what will happen');
+  const relayed = await startRelay(device, { encrypted: false });
+  assert.equal(relayed.passphrase, null);
+  assert.equal(base45Decode(relayed.frames[0].text)[4], KDF_IDS.NONE);
+
+  const third = openDevice();
+  t.after(() => third.environment.dispose());
+  await startCamera(third, { frames: relayed.frames });
+  const thirdCard = await receivedItem(third.document);
+  stopCamera(third.document);
+  click(buttonNamed(thirdCard, '显示'));
+  assert.equal(thirdCard.querySelector('textarea').value, MESSAGE);
+  assert.equal(third.app.staging.list()[0].encrypted, false);
+});
+
 test('a transfer made by the first version of the page still arrives, with its passphrase as it was shown', async (t) => {
   // A policy test string, not a credential for anything.
   const typed = 'UnitTest-Code 42';
@@ -355,7 +467,7 @@ test('codes that belong to nobody, or to a newer protocol, are handled without h
   // The same code, with the bytes that name the protocol version and the key derivation changed.
   for (const [offset, value, expected] of [
     [3, 0x02, '更新版本'],
-    [4, 0x7f, '密钥派生方式'],
+    [4, 0x7f, '不支持的保护方式'],
   ]) {
     const frame = base45Decode(sent.frames[0].text);
     frame[offset] = value;
@@ -363,7 +475,20 @@ test('codes that belong to nobody, or to a newer protocol, are handled without h
     await waitFor(() => notices(document).some((notice) => notice.includes(expected)), expected);
   }
   assert.equal(app.staging.count(), 0);
+
+  // Once more, claiming to be unencrypted: its ciphertext is not read as plaintext, the
+  // transfer is none the worse, and the real frame still arrives.
+  const asClear = base45Decode(sent.frames[0].text);
+  asClear[4] = KDF_IDS.NONE;
+  stream.frame = codeCanvas(base45Encode(asClear));
+  await waitFor(() => notices(document).some((notice) => notice.includes('未加密二维码，已忽略')), 'the forged frame to be dropped');
+  assert.equal(app.staging.count(), 0);
+  assert.ok(app.receiver.snapshot().every((transfer) => transfer.state !== 'failed'), 'nothing is left failed');
+  stream.frame = sent.frames[0].canvas;
+  const card = await receivedItem(document);
   stopCamera(document);
+  assert.deepEqual(app.staging.list()[0].bytes, encode('version probe'));
+  assert.equal(app.staging.list()[0].encrypted, true, 'and it is not mistaken for the forged frame');
 });
 
 test('a camera that will not open is explained, and a simpler request is tried first', async (t) => {
@@ -502,8 +627,8 @@ test('the staging area keeps what arrived, forwards it under a new passphrase, a
   const view = document.querySelector('#main .view');
   assert.equal(squeezed(view.querySelector('h1')), '转发暂留区内容');
   assert.equal(view.querySelector('textarea'), null, 'nothing to retype');
-  assert.equal(view.querySelector('.seg'), null, 'and nothing to choose');
-  assert.ok(textIn(view.querySelector('.file-summary')).includes('将用新的口令重新加密'));
+  assert.equal(view.querySelector('[aria-label="内容类型"]'), null, 'and nothing to choose');
+  assert.ok(textIn(view.querySelector('.file-summary')).includes('将按下面的保护方式重新生成二维码'));
   const relayed = await startRelay(device);
   assert.match(relayed.passphrase, GENERATED);
   assert.notEqual(relayed.passphrase, second.passphrase, 'a relay is a new transfer, under a new passphrase');
@@ -565,15 +690,18 @@ test('settings change this page while it is open', (t) => {
   click(mask);
   assert.equal(app.settings.maskOnBlur, false);
 
-  const [wipe, size, ecc, interval] = dialog.querySelectorAll('select');
+  const [wipe, size, ecc, protection, interval] = dialog.querySelectorAll('select');
   assert.deepEqual(
-    [wipe, size, ecc, interval].map((select) => select.getAttribute('aria-label')),
-    ['无操作时自动清空', '默认二维码尺寸', '默认纠错级别', '默认切换间隔'],
+    [wipe, size, ecc, protection, interval].map((select) => select.getAttribute('aria-label')),
+    ['无操作时自动清空', '默认二维码尺寸', '默认纠错级别', '保护方式', '默认切换间隔'],
   );
+  // Nothing is encrypted until the operator asks for a passphrase.
+  assert.equal(protection.value, 'none');
   for (const [select, value, setting, expected] of [
     [wipe, '0', 'autoWipeMinutes', 0],
     [size, 'xl', 'qrSize', 'xl'],
     [ecc, 'H', 'ecc', 'H'],
+    [protection, 'passphrase', 'protection', 'passphrase'],
     [interval, '400', 'intervalMs', 400],
   ]) {
     select.value = value;
@@ -596,6 +724,23 @@ test('settings change this page while it is open', (t) => {
       ['切换间隔', '400'],
     ],
   );
+  assert.equal(view.querySelector('.passfield').hidden, false, 'the passphrase is asked for, as chosen');
+  type(view.querySelector('textarea'), 'hello');
+  assert.match(textIn(view.querySelector('.summary')), /^保护方式口令加密帧数1/);
+
+  // Chosen in the dialog while the sending page is open, it shows there too, so that what the page
+  // shows is always what will be sent.
+  headerButton(document, 'btn-settings');
+  dialog = document.querySelector('#layer-root .dialog');
+  const again = dialog.querySelector('select[aria-label="保护方式"]');
+  again.value = 'none';
+  again.dispatchEvent(new StandInEvent('change', { bubbles: true }));
+  assert.equal(view.querySelector('.passfield').hidden, false, 'nothing changes behind a dialog that is still open');
+  click(buttonNamed(dialog, '完成'));
+  assert.equal(view.querySelector('.passfield').hidden, true);
+  assert.equal(view.querySelector('.callout--warn').hidden, false);
+  assert.match(textIn(view.querySelector('.summary')), /^保护方式不加密/);
+  assert.equal(buttonNamed(view, '开始传输').disabled, false, 'with no passphrase, there is nothing to wait for');
 });
 
 test('wipe and the idle timer destroy everything, and a transfer in progress is never interrupted', async (t) => {

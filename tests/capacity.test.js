@@ -65,6 +65,18 @@ test('capacity accounts for the protocol overhead', () => {
   assert.ok(cap.chunkBytes <= cap.plaintextBytes);
   assert.throws(() => frameCapacity(0, 'M'), RangeError);
   assert.throws(() => frameCapacity(41, 'M'), RangeError);
+
+  // Without a key there is no tag to carry, so the same code holds that much more.
+  const clear = frameCapacity(20, 'M', { encrypted: false });
+  assert.equal(clear.encrypted, false);
+  assert.equal(cap.encrypted, true, 'frames are encrypted unless it says otherwise');
+  assert.equal(clear.frameBytes, cap.frameBytes);
+  assert.equal(clear.plaintextBytes, cap.plaintextBytes + TAG_LEN);
+  for (const preset of SIZE_PRESETS) {
+    for (const ecc of ECC_LEVELS) {
+      assert.equal(frameCapacity(preset.version, ecc, { encrypted: false }).plaintextBytes, frameCapacity(preset.version, ecc).plaintextBytes + TAG_LEN);
+    }
+  }
 });
 
 test('presets are distinct and in rising order, with a valid default', () => {

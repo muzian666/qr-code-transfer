@@ -2,15 +2,18 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
+  ENCRYPTED_KDF_IDS,
   HEADER_LEN,
   KDF_ID,
   KDF_IDS,
   MIN_FRAME_LEN,
+  SUPPORTED_KDF_IDS,
   buildFrame,
   buildHeader,
   encodeFrameText,
   nonceForIndex,
   parseFrameText,
+  plainNonceForIndex,
 } from '../web/assets/js/protocol/frame.js';
 import { base45Encode } from '../web/assets/js/util/base45.js';
 import { randomBytes } from '../web/assets/js/util/bytes.js';
@@ -52,12 +55,12 @@ test('nonce is a one-to-one scrambling of the frame index under the mask', () =>
   assert.throws(() => nonceForIndex(1, fixed.subarray(0, 3)), RangeError);
 });
 
-test('header layout: nothing in it depends on the content or the frame position', () => {
+test('header layout of an encrypted frame: nothing in it depends on the content or the frame position', () => {
   const nonce = Uint8Array.of(10, 11, 12, 13);
   const header = buildHeader(salt, nonce);
   assert.equal(HEADER_LEN, 25);
   assert.equal(header.length, HEADER_LEN);
-  assert.equal(KDF_ID, KDF_IDS.ARGON2ID_V2, 'new frames go out with the current KDF id');
+  assert.equal(KDF_ID, KDF_IDS.ARGON2ID_V2, 'new encrypted frames go out with the current KDF id');
   assert.deepEqual([...header.subarray(0, 5)], [0x51, 0x54, 0x58, 0x01, KDF_ID]); // "QTX" v1 argon2id over the canonical passphrase
   assert.equal(header[4], 0x02);
   assert.deepEqual(header.subarray(5, 21), salt);
@@ -66,15 +69,43 @@ test('header layout: nothing in it depends on the content or the frame position'
   assert.throws(() => buildHeader(salt, nonce.subarray(0, 2)), RangeError);
 });
 
+test('an unencrypted frame says so, and its nonce is the frame index in the clear', () => {
+  assert.equal(KDF_IDS.NONE, 0x00);
+  const header = buildHeader(salt, plainNonceForIndex(5), KDF_IDS.NONE);
+  assert.deepEqual([...header], [0x51, 0x54, 0x58, 0x01, 0x00, ...salt, 0, 0, 0, 5]);
+  // The first version's id can still be named, for forged frames in the tests.
+  assert.equal(buildHeader(salt, plainNonceForIndex(0), KDF_IDS.ARGON2ID_V1)[4], 0x01);
+  // Any other id is a mistake. (None at all is not: the header then goes out encrypted, as headers do by default.)
+  for (const bad of [0x03, 0x7f, 0xff, -1, 1.5, NaN]) {
+    assert.throws(() => buildHeader(salt, plainNonceForIndex(0), bad), RangeError, String(bad));
+  }
+  assert.equal(buildHeader(salt, plainNonceForIndex(0), undefined)[4], KDF_IDS.ARGON2ID_V2);
+  assert.deepEqual([...plainNonceForIndex(0)], [0, 0, 0, 0]);
+  assert.deepEqual([...plainNonceForIndex(65535)], [0, 0, 0xff, 0xff]);
+  assert.deepEqual([...plainNonceForIndex(0xdeadbeef)], [0xde, 0xad, 0xbe, 0xef]);
+  for (const bad of [-1, 1.5, 0x100000000, NaN]) assert.throws(() => plainNonceForIndex(bad), RangeError);
+});
+
 test('text round-trips through build and parse', () => {
   const { frame, header, cipher, nonce } = makeFrame();
   const parsed = parseFrameText(encodeFrameText(frame));
   assert.equal(parsed.ok, true);
+  assert.equal(parsed.frame.kdfId, KDF_IDS.ARGON2ID_V2);
   assert.deepEqual(parsed.frame.salt, salt);
   assert.deepEqual(parsed.frame.nonce, nonce);
   assert.deepEqual(parsed.frame.header, header);
-  assert.deepEqual(parsed.frame.cipher, cipher);
-  assert.equal(parsed.frame.cipher.length, 400 - HEADER_LEN);
+  assert.deepEqual(parsed.frame.body, cipher);
+  assert.equal(parsed.frame.body.length, 400 - HEADER_LEN);
+
+  // The same frame with no key: byte 4 says so, and the body comes back as it went in.
+  const plain = new TextEncoder().encode('nothing is encrypted here');
+  const body = new Uint8Array(400 - HEADER_LEN);
+  body.set(plain);
+  const clear = buildFrame(buildHeader(salt, plainNonceForIndex(1), KDF_IDS.NONE), body, 400);
+  const read = parseFrameText(encodeFrameText(clear));
+  assert.equal(read.frame.kdfId, KDF_IDS.NONE);
+  assert.deepEqual(read.frame.body, body);
+  assert.equal(new TextDecoder().decode(read.frame.body.subarray(0, plain.length)), 'nothing is encrypted here');
 });
 
 test('a frame is exactly as long as the QR capacity', () => {
@@ -111,6 +142,17 @@ test('a newer protocol version or unknown KDF is reported, not parsed', () => {
   };
   assert.deepEqual(parseFrameText(bump(3)), { ok: false, reason: 'unsupported-version' });
   assert.deepEqual(parseFrameText(bump(4)), { ok: false, reason: 'unsupported-kdf' });
+  // Every kind this build reads, and nothing else. An unencrypted frame bumped by one is an
+  // encrypted one, which is still a frame; bumped again it is not.
+  const kinds = (kdfId) => {
+    const copy = frame.slice();
+    copy[4] = kdfId;
+    return parseFrameText(encodeFrameText(copy));
+  };
+  for (const kdfId of [0x00, 0x01, 0x02]) assert.equal(kinds(kdfId).ok, true, `id ${kdfId}`);
+  for (const kdfId of [0x03, 0x04, 0x7f, 0xff]) assert.deepEqual(kinds(kdfId), { ok: false, reason: 'unsupported-kdf' }, `id ${kdfId}`);
+  assert.deepEqual([...SUPPORTED_KDF_IDS].sort(), [0, 1, 2]);
+  assert.deepEqual([...ENCRYPTED_KDF_IDS].sort(), [1, 2]);
   // The salt, the nonce and the ciphertext are opaque fields: changing them still parses.
   for (const offset of [5, 12, 21, 24, 25, HEADER_LEN + 10, frame.length - 1]) {
     assert.equal(parseFrameText(bump(offset)).ok, true, `offset ${offset}`);
@@ -123,7 +165,7 @@ test('a frame cut anywhere still parses, and is left to the AEAD to refuse', () 
   for (const length of [399, 380, 300, 91, MIN_FRAME_LEN]) {
     const parsed = parseFrameText(cutTo(length));
     assert.equal(parsed.ok, true, `length ${length}`);
-    assert.equal(parsed.frame.cipher.length, length - HEADER_LEN);
+    assert.equal(parsed.frame.body.length, length - HEADER_LEN);
   }
   assert.deepEqual(parseFrameText(cutTo(MIN_FRAME_LEN - 1)), { ok: false, reason: 'foreign' });
   assert.deepEqual(parseFrameText(cutTo(30)), { ok: false, reason: 'foreign' });

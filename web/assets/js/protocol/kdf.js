@@ -13,7 +13,7 @@
  */
 
 import { argon2idAsync } from '../../../vendor/noble/argon2.js';
-import { KDF_ID, KDF_IDS } from './frame.js';
+import { ENCRYPTED_KDF_IDS, KDF_ID, KDF_IDS } from './frame.js';
 import { normalizePassphrase, normalizePassphraseLegacy } from './passphrase.js';
 import { utf8Encode, wipe } from '../util/bytes.js';
 
@@ -44,7 +44,8 @@ export async function deriveKeyBytes(password, salt) {
  * @returns {Uint8Array | null}
  */
 export function passwordBytes(passphrase, kdfId = KDF_ID) {
-  if (kdfId !== KDF_IDS.ARGON2ID_V1 && kdfId !== KDF_IDS.ARGON2ID_V2) throw new RangeError('unknown KDF id');
+  // An unencrypted frame derives no key, so there are no bytes to derive one from.
+  if (!ENCRYPTED_KDF_IDS.some((encrypted) => encrypted === kdfId)) throw new RangeError('unknown KDF id');
   if (typeof passphrase !== 'string') return null;
   const form = kdfId === KDF_IDS.ARGON2ID_V1 ? normalizePassphraseLegacy(passphrase) : normalizePassphrase(passphrase);
   return form ? utf8Encode(form) : null;

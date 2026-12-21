@@ -6,7 +6,7 @@
  */
 
 import { buildIv, deriveIvPrefix, deriveNonceMask, seal, sha256 } from '../../web/assets/js/protocol/cipher.js';
-import { KDF_ID, buildFrame, buildHeader, encodeFrameText, nonceForIndex } from '../../web/assets/js/protocol/frame.js';
+import { KDF_ID, KDF_IDS, buildFrame, buildHeader, encodeFrameText, nonceForIndex, plainNonceForIndex } from '../../web/assets/js/protocol/frame.js';
 import { deriveKeyBytes, importAesKey, passwordBytes } from '../../web/assets/js/protocol/kdf.js';
 import { KIND, dataPlaintextLength, encodeData, encodeManifest, encodeName, manifestPlaintextLength } from '../../web/assets/js/protocol/message.js';
 import { frameCapacity, planTransfer } from '../../web/assets/js/qr/capacity.js';
@@ -18,7 +18,7 @@ export async function manualFrames({
   kind = KIND.TEXT,
   name = '',
   bytes,
-  passphrase,
+  passphrase = null,
   version = 20,
   ecc = 'M',
   saltHex = DEFAULT_SALT,
@@ -27,16 +27,19 @@ export async function manualFrames({
   declaredSize, // replaces the real content size
   corruptChunkAt, // index of a data frame whose chunk is altered after hashing
   padFill, // byte the padding is filled with, where a real sender puts zeros
-  kdfId = KDF_ID, // KDF_IDS.ARGON2ID_V1 makes the frames the way the first version of the page did
+  // KDF_IDS.ARGON2ID_V1 makes the frames the way the first version of the page did;
+  // KDF_IDS.NONE makes them unencrypted, as a sender without a passphrase does.
+  kdfId = KDF_ID,
 }) {
-  const capacity = frameCapacity(version, ecc);
+  const unencrypted = kdfId === KDF_IDS.NONE;
+  const capacity = frameCapacity(version, ecc, { encrypted: !unencrypted });
   const salt = hexToBytes(saltHex);
   const nameBytes = kind === KIND.FILE ? encodeName(name, 200) : new Uint8Array(0);
   const plan = planTransfer(bytes.length, capacity, nameBytes.length);
-  const rawKey = await deriveKeyBytes(passwordBytes(passphrase, kdfId), salt);
-  const key = await importAesKey(rawKey, 'encrypt');
-  const ivPrefix = await deriveIvPrefix(salt);
-  const nonceMask = await deriveNonceMask(key, ivPrefix);
+  const rawKey = unencrypted ? null : await deriveKeyBytes(passwordBytes(passphrase, kdfId), salt);
+  const key = unencrypted ? null : await importAesKey(rawKey, 'encrypt');
+  const ivPrefix = unencrypted ? null : await deriveIvPrefix(salt);
+  const nonceMask = unencrypted ? null : await deriveNonceMask(key, ivPrefix);
   const hash = hashBytes ?? (await sha256(bytes));
 
   const frames = [];
@@ -62,13 +65,16 @@ export async function manualFrames({
       fieldsEnd = dataPlaintextLength(chunk.length);
     }
     if (padFill !== undefined) plain.fill(padFill, fieldsEnd);
-    const nonce = nonceForIndex(index, nonceMask);
-    const header = buildHeader(salt, nonce);
-    header[4] = kdfId;
-    const cipher = await seal(key, buildIv(ivPrefix, nonce), header, plain);
-    frames.push(encodeFrameText(buildFrame(header, cipher, capacity.frameBytes)));
+    const nonce = unencrypted ? plainNonceForIndex(index) : nonceForIndex(index, nonceMask);
+    const header = buildHeader(salt, nonce, kdfId);
+    if (unencrypted) {
+      frames.push(encodeFrameText(buildFrame(header, plain, capacity.frameBytes)));
+    } else {
+      const cipher = await seal(key, buildIv(ivPrefix, nonce), header, plain);
+      frames.push(encodeFrameText(buildFrame(header, cipher, capacity.frameBytes)));
+    }
   }
-  return { frames, saltHex, hashHex: bytesToHex(hash), plan, nonceMask };
+  return { frames, saltHex, hashHex: bytesToHex(hash), plan, nonceMask, capacity };
 }
 
 export { DEFAULT_SALT, KIND, randomBytes };

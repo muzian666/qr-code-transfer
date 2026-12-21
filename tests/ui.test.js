@@ -8,11 +8,14 @@ import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { ReceiverSession } from '../web/assets/js/protocol/receiver.js';
+import { KDF_IDS } from '../web/assets/js/protocol/frame.js';
+import { base45Decode } from '../web/assets/js/util/base45.js';
 import { utf8Decode } from '../web/assets/js/util/bytes.js';
 import { StandInEvent } from './helpers/stand-ins.js';
 import {
   blur,
   buttonNamed,
+  chooseProtection,
   click,
   finishSending,
   fingerprintOf,
@@ -320,6 +323,8 @@ test('a weak passphrase is warned about, and is sent once the operator confirms'
   click(document.querySelector('#main .choice'));
   const view = document.querySelector('#main .view');
   type(view.querySelector('textarea'), message);
+  // The page starts with no passphrase at all. A weak one can only be typed once a passphrase is asked for.
+  click(buttonNamed(view, '口令加密'));
   const input = view.querySelector('input[type=password]');
   const generated = input.value;
   assert.match(generated, GENERATED);
@@ -401,4 +406,91 @@ test('a weak passphrase is warned about, and is sent once the operator confirms'
   stranger.dispose();
   click(document.querySelector('.stage__controls .btn--danger'));
   assert.equal(document.querySelector('.stage'), null);
+});
+
+test('nothing is encrypted until a passphrase is asked for', async (t) => {
+  const device = openDevice();
+  t.after(() => device.environment.dispose());
+  const { app, document } = device;
+  const message = '收款地址 bc1qxy2gdyedcjh09qwe';
+  assert.equal(app.settings.protection, 'none', 'the page opens with no passphrase in mind');
+  click(document.querySelector('#main .choice'));
+  const view = document.querySelector('#main .view');
+  const [none, passphrase] = view.querySelectorAll('[aria-labelledby="protection-label"] button');
+  const warning = view.querySelector('.callout--warn');
+  const passfield = view.querySelector('.passfield');
+  const input = view.querySelector('input[type=password]');
+  const start = view.querySelector('.btn--block');
+
+  // Which one is chosen, and what the page says about it.
+  assert.equal(none.getAttribute('aria-pressed'), 'true');
+  assert.equal(passphrase.getAttribute('aria-pressed'), 'false');
+  assert.equal(warning.hidden, false);
+  assert.ok(textIn(warning).includes('拍到二维码的人可以读出内容'), squeezed(warning));
+  assert.equal(passfield.hidden, true, 'there is no passphrase to type');
+  assert.equal(input.type, 'password', 'and the one kept in reserve stays hidden');
+  assert.equal(start.disabled, true, 'until there is something to send');
+
+  type(view.querySelector('textarea'), message);
+  assert.equal(start.disabled, false, 'and then nothing else is needed: no passphrase, no dialog');
+  assert.match(textIn(view.querySelector('.summary')), /^保护方式不加密帧数1/);
+
+  // Asking for a passphrase brings the field back with a fresh one-time code in it, and takes the warning away.
+  click(passphrase);
+  assert.equal(passphrase.getAttribute('aria-pressed'), 'true');
+  assert.equal(none.getAttribute('aria-pressed'), 'false');
+  assert.equal(warning.hidden, true);
+  assert.equal(passfield.hidden, false);
+  assert.match(input.value, GENERATED);
+  assert.match(textIn(view.querySelector('.summary')), /^保护方式口令加密帧数1/);
+
+  // Back again: the passphrase goes out of sight and is masked while it is not in use.
+  click(view.querySelector('.passfield__row button'));
+  assert.equal(input.type, 'text', 'shown, as a generated one is');
+  click(none);
+  assert.equal(passfield.hidden, true);
+  assert.equal(input.type, 'password', 'masked while it is out of sight');
+  assert.equal(warning.hidden, false);
+  assert.equal(app.settings.protection, 'none');
+
+  // The transfer goes out with nothing to type, and its codes say that they are not encrypted.
+  click(start);
+  assert.equal(overlay(document), null, 'nothing to confirm: the choice was made in the open');
+  const { frames } = await finishSending(device);
+  assert.equal(frames.length, 1);
+  assert.equal(base45Decode(frames[0].text)[4], KDF_IDS.NONE, 'the frame carries no key');
+  assert.equal(textIn(document.querySelector('.stage__title')), '正在发送文本消息');
+  assert.equal(document.querySelector('.passrow'), null, 'no passphrase is shown, because there is none');
+  const notice = [...document.querySelectorAll('.stage__warn')].find((element) => !element.hidden);
+  assert.ok(notice, 'the sending screen says that the transfer is not encrypted');
+  assert.ok(textIn(notice).includes('未加密'), squeezed(notice));
+  assert.equal(textIn(document.querySelector('.check')), `校验码·未加密，请接收端核对${fingerprintOf(sha256Hex(encode(message)))}`);
+  assert.equal(document.querySelector('.stage__canvas').getAttribute('aria-label'), '未加密的二维码，请用接收端扫描');
+  // So anyone can read it: no passphrase is asked for anywhere.
+  const reader = new ReceiverSession();
+  const item = await reader.ingestText(frames[0].text);
+  assert.equal(utf8Decode(item.bytes), message);
+  assert.equal(item.encrypted, false);
+  reader.dispose();
+  click(document.querySelector('.stage__controls .btn--danger'));
+  assert.equal(document.querySelector('.stage'), null);
+});
+
+test('the protection chosen lasts as long as the page is open, and starts over with a new page', (t) => {
+  const device = openDevice();
+  t.after(() => device.environment.dispose());
+  const { app, document } = device;
+  click(document.querySelector('#main .choice'));
+  chooseProtection(document.querySelector('#main .view'), false);
+  chooseProtection(document.querySelector('#main .view'), true);
+  click(document.querySelector('#main .btn--back'));
+  click(document.querySelector('#main .choice'));
+  assert.equal(document.querySelector('#main .view .passfield').hidden, false, 'still the passphrase, in this page');
+  assert.equal(app.settings.protection, 'passphrase');
+
+  const fresh = openDevice();
+  t.after(() => fresh.environment.dispose());
+  click(fresh.document.querySelector('#main .choice'));
+  assert.equal(fresh.document.querySelector('#main .view .passfield').hidden, true, 'a new page starts with none');
+  assert.equal(fresh.app.settings.protection, 'none', 'nothing is kept from one page to the next');
 });

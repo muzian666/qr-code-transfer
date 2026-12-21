@@ -1,5 +1,6 @@
 /**
- * SenderSession: turns text or a file into the encrypted frames of a transfer.
+ * SenderSession: turns text or a file into the frames of a transfer, encrypted
+ * with a passphrase or left in the clear.
  *
  * Usage:
  *   const session = await SenderSession.create({ kind, name, bytes, passphrase, version, ecc });
@@ -13,10 +14,15 @@
  *
  * A weak passphrase is refused unless `allowWeakPassphrase` is set, which the
  * interface does only after the operator has confirmed that they know the risk.
+ *
+ * No passphrase at all is an unencrypted transfer: the frames carry the
+ * plaintext, and anyone who photographs the code can read it. It is refused
+ * unless `allowUnencrypted` is set, so that no caller can send in the clear
+ * without having decided to.
  */
 
 import { deriveIvPrefix, deriveNonceMask, buildIv, seal, sha256 } from './cipher.js';
-import { buildFrame, buildHeader, encodeFrameText, nonceForIndex, SALT_LEN } from './frame.js';
+import { buildFrame, buildHeader, encodeFrameText, nonceForIndex, plainNonceForIndex, SALT_LEN, KDF_ID, KDF_IDS } from './frame.js';
 import { deriveKeyBytes, importAesKey, passwordBytes } from './kdf.js';
 import { encodeData, encodeManifest, encodeName, KIND, manifestPlaintextLength } from './message.js';
 import { estimateStrength } from './passphrase.js';
@@ -34,17 +40,26 @@ export class WeakPassphraseError extends Error {
 }
 
 export class SenderSession {
-  static async create({ kind, name, bytes, passphrase, version, ecc, allowWeakPassphrase = false }) {
+  /**
+   * @param {{ kind: number, name?: string, bytes: Uint8Array, passphrase?: string | null, version: number, ecc: string, allowWeakPassphrase?: boolean, allowUnencrypted?: boolean }} fields
+   */
+  static async create({ kind, name, bytes, passphrase = null, version, ecc, allowWeakPassphrase = false, allowUnencrypted = false }) {
     if (kind !== KIND.TEXT && kind !== KIND.FILE) throw new TypeError('bad content kind');
     if (!(bytes instanceof Uint8Array) || bytes.length === 0) throw new TypeError('content is empty');
-    if (typeof passphrase !== 'string') throw new TypeError('passphrase is required');
-    // One function turns the typed passphrase into what the KDF derives from, here and on the receiving side.
-    const password = passwordBytes(passphrase);
-    if (!password) throw new TypeError('passphrase is required');
-    // The interface warns about a weak passphrase and asks for confirmation.
-    // Here that decision is enforced, so that no caller can forget to make it.
-    if (!allowWeakPassphrase && !estimateStrength(passphrase).acceptable) throw new WeakPassphraseError();
-    const capacity = frameCapacity(version, ecc);
+    // No passphrase at all means no encryption. That is a decision too, and it is enforced here.
+    const encrypted = passphrase !== undefined && passphrase !== null;
+    if (!encrypted && !allowUnencrypted) throw new TypeError('passphrase is required');
+    let password = null;
+    if (encrypted) {
+      if (typeof passphrase !== 'string') throw new TypeError('passphrase is required');
+      // One function turns the typed passphrase into what the KDF derives from, here and on the receiving side.
+      password = passwordBytes(passphrase);
+      if (!password) throw new TypeError('passphrase is required');
+      // The interface warns about a weak passphrase and asks for confirmation.
+      // Here that decision is enforced, so that no caller can forget to make it.
+      if (!allowWeakPassphrase && !estimateStrength(passphrase).acceptable) throw new WeakPassphraseError();
+    }
+    const capacity = frameCapacity(version, ecc, { encrypted });
     const nameBytes =
       kind === KIND.FILE
         ? encodeName(name ?? '', capacity.plaintextBytes - manifestPlaintextLength(0, 0) - MIN_CHUNK_BYTES)
@@ -52,15 +67,20 @@ export class SenderSession {
     const plan = planTransfer(bytes.length, capacity, nameBytes.length);
 
     const salt = randomBytes(SALT_LEN);
-    let rawKey;
-    try {
-      rawKey = await deriveKeyBytes(password, salt);
-    } finally {
-      wipe(password);
+    let key = null;
+    let ivPrefix = null;
+    let nonceMask = null;
+    if (encrypted) {
+      let rawKey;
+      try {
+        rawKey = await deriveKeyBytes(password, salt);
+      } finally {
+        wipe(password);
+      }
+      key = await importAesKey(rawKey, 'encrypt');
+      ivPrefix = await deriveIvPrefix(salt);
+      nonceMask = await deriveNonceMask(key, ivPrefix);
     }
-    const key = await importAesKey(rawKey, 'encrypt');
-    const ivPrefix = await deriveIvPrefix(salt);
-    const nonceMask = await deriveNonceMask(key, ivPrefix);
     const hash = await sha256(bytes);
     return new SenderSession({ kind, nameBytes, bytes, plan, capacity, salt, key, ivPrefix, nonceMask, hash, hashHex: bytesToHex(hash) });
   }
@@ -99,19 +119,31 @@ export class SenderSession {
     return this._capacity;
   }
 
+  /** Whether a passphrase is needed to read this transfer. */
+  get encrypted() {
+    return this._key !== null;
+  }
+
+  /** What protects the frames, as byte 4 of each of them says. */
+  get kdfId() {
+    return this.encrypted ? KDF_ID : KDF_IDS.NONE;
+  }
+
   /** The wire bytes of one frame. Do not mutate the result. */
   async frameBytes(index) {
     if (this._disposed) throw new Error('session disposed');
     if (!Number.isInteger(index) || index < 0 || index >= this._plan.count) throw new RangeError('frame index out of range');
-    const cached = this._cache.get(index);
-    if (cached) return cached;
+    if (this._key) {
+      const cached = this._cache.get(index);
+      if (cached) return cached;
+    }
 
     const { count, chunkSize } = this._plan;
     const bytes = this._bytes;
-    // Every frame is padded up to the QR capacity before it is encrypted, so
-    // that no frame is shorter than another and none betrays its content. The
-    // padding is fixed and has to stay fixed: a cache miss encrypts the frame
-    // again under the same nonce, which is sound only for the very same plaintext.
+    // Every frame is padded up to the QR capacity, so that no frame is shorter
+    // than another and none betrays its content. For an encrypted frame the
+    // padding also has to stay fixed: a cache miss encrypts the frame again
+    // under the same nonce, which is sound only for the very same plaintext.
     const plaintextLength = this._capacity.plaintextBytes;
     const plain =
       index === 0
@@ -130,6 +162,14 @@ export class SenderSession {
             chunk: bytes.subarray(index * chunkSize, Math.min(bytes.length, (index + 1) * chunkSize)),
             plaintextLength,
           });
+
+    if (!this._key) {
+      // Nothing to encrypt: the frame is its header and the plaintext. It is the
+      // same every time it is built, so there is nothing to keep in a cache.
+      const frame = buildFrame(buildHeader(this._salt, plainNonceForIndex(index), KDF_IDS.NONE), plain, this._capacity.frameBytes);
+      wipe(plain);
+      return frame;
+    }
 
     const nonce = nonceForIndex(index, this._nonceMask);
     const header = buildHeader(this._salt, nonce);

@@ -35,9 +35,11 @@ export class StagingStore {
 
   /**
    * Takes ownership of `bytes`. The caller must not keep or wipe them.
+   * `encrypted` says whether a passphrase protected what arrived: false means
+   * the frames were in the clear, and anyone could have made them.
    * Returns the stored entry.
    */
-  add({ kind, name, bytes, sha256, verified = false }) {
+  add({ kind, name, bytes, sha256, verified = false, encrypted = true }) {
     if (this._items.size >= this._limits.maxItems || this.totalBytes() + bytes.length > this._limits.maxBytes) {
       throw new StagingFullError();
     }
@@ -49,6 +51,7 @@ export class StagingStore {
       size: bytes.length,
       sha256,
       verified,
+      encrypted,
       addedAt: this._now(),
     });
     this._items.set(entry.id, entry);

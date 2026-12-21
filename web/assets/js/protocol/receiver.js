@@ -2,30 +2,50 @@
  * ReceiverSession: reassembles transfers from QR text, in any order.
  *
  *   const receiver = new ReceiverSession();
- *   receiver.on('complete', ({ item }) => { ... });     // item: { kind, name, bytes, size, sha256 }
+ *   receiver.on('complete', ({ item }) => { ... });     // item: { kind, name, bytes, size, sha256, encrypted }
  *   receiver.on('progress', (transfer) => { ... });      // snapshot, see snapshot()
  *   receiver.setPassphrase(textAsTyped);                 // may be called before or after scanning starts
  *   await receiver.ingestText(qrText);                    // for every QR code the camera reads
  *   receiver.dispose();
  *
- * The passphrase is taken as it was typed, in any case and with or without
- * symbols. Frames carry the KDF id they were made with, and the passphrase is
- * brought into the form that id was defined on: the current one, which
- * ignores case and symbols, or the first one, which used the typed text as it
- * was. So a receiver on this version still reads what the first version sent.
+ * A transfer is encrypted with a passphrase, or not encrypted at all, and
+ * every frame says which. An unencrypted frame needs no passphrase: it is read
+ * as it is.
  *
- * Frames are authenticated and decrypted one by one; a frame the passphrase
- * does not open is dropped. Three such failures without a single success mark
- * the transfer as rejected and the passphrase must be re-entered. A transfer
- * is only delivered when its manifest and every data frame have arrived and
- * the SHA-256 of the assembled content matches the manifest.
+ * For an encrypted frame the passphrase is taken as it was typed, in any case
+ * and with or without symbols. The frame carries the KDF id it was made with,
+ * and the passphrase is brought into the form that id was defined on: the
+ * current one, which ignores case and symbols, or the first one, which used
+ * the typed text as it was. So a receiver on this version still reads what the
+ * first version sent.
+ *
+ * Encrypted frames are authenticated and decrypted one by one; a frame the
+ * passphrase does not open is dropped. Three such failures without a single
+ * success mark the transfer as rejected and the passphrase must be re-entered.
+ * A transfer is only delivered when its manifest and every data frame have
+ * arrived and the SHA-256 of the assembled content matches the manifest.
+ *
+ * An unencrypted frame proves nothing about itself: anyone can make one, and
+ * the same salt is printed in every frame of a transfer for all to read. So no
+ * such frame is ever allowed to spoil a transfer:
+ *
+ *   - A transfer that has accepted an authenticated frame is that kind of
+ *     transfer for good. Frames of any other kind are ignored for it.
+ *   - An unencrypted frame that does not hold together is dropped on the spot,
+ *     and the transfer is left exactly as it was.
+ *   - Whatever unencrypted frames have stored is forgotten the moment an
+ *     authenticated frame of the same transfer arrives.
+ *
+ * What cannot be prevented is simpler: an unencrypted frame that does hold
+ * together is received as what it claims to be, from whoever shows it. That is
+ * what sending without a passphrase means.
  *
  * Nothing here touches storage; everything lives in this object and is
  * discarded by dispose().
  */
 
 import { buildIv, deriveIvPrefix, open, sha256 } from './cipher.js';
-import { parseFrameText, SUPPORTED_KDF_IDS } from './frame.js';
+import { ENCRYPTED_KDF_IDS, KDF_IDS, parseFrameText } from './frame.js';
 import { deriveKeyBytes, importAesKey, passwordBytes } from './kdf.js';
 import { decodePlaintext, FRAME_TYPE, KIND, ProtocolError, sanitizeName } from './message.js';
 import { bytesToHex, constantTimeEqual, wipe } from '../util/bytes.js';
@@ -58,19 +78,53 @@ export const TRANSFER_STATE = Object.freeze({
 });
 
 /**
+ * One transfer as the session tracks it.
+ * @typedef {object} Transfer
+ * @property {string} id
+ * @property {Uint8Array} salt
+ * @property {KdfId} kdfId
+ * @property {string} state
+ * @property {CryptoKey | null} key
+ * @property {Uint8Array | null} ivPrefix
+ * @property {KdfId | null} keyKdfId
+ * @property {boolean} locked
+ * @property {boolean} unauthenticated
+ * @property {number} epoch
+ * @property {number} count
+ * @property {{ kind: number, size: number, hash: Uint8Array } | null} manifest
+ * @property {string} safeName
+ * @property {Map<number, Uint8Array>} chunks
+ * @property {number} receivedData
+ * @property {number} bytesReceived
+ * @property {number} failures
+ * @property {number} successes
+ * @property {string | null} error
+ * @property {number} startedAt
+ * @property {number | null} completedAt
+ * @property {number} lastPromptAt
+ */
+
+/**
  * @param {Uint8Array} salt
  * @param {KdfId} kdfId
  * @param {number} now
+ * @returns {Transfer}
  */
 function newTransfer(salt, kdfId, now) {
   return {
     id: bytesToHex(salt),
     salt,
-    /** The form of the passphrase this transfer's key was derived from. */
+    /** The kind of the last frame handled for this transfer: unencrypted, or the form of the passphrase. */
     kdfId,
     state: TRANSFER_STATE.AWAITING,
     key: null,
     ivPrefix: null,
+    /** The kind the current key was derived for. */
+    keyKdfId: null,
+    /** An authenticated frame has been accepted: the transfer is that kind for good. */
+    locked: false,
+    /** What is stored so far came from unencrypted frames, and is owed nothing. */
+    unauthenticated: false,
     /** Passphrase generation the current key was derived with. */
     epoch: -1,
     count: 0,
@@ -88,15 +142,17 @@ function newTransfer(salt, kdfId, now) {
   };
 }
 
-/** Plain description of a transfer for the interface. */
+/** Plain description of a transfer for the interface. @param {Transfer} t */
 function snapshot(t) {
   const complete = t.state === TRANSFER_STATE.COMPLETE;
   const total = t.count > 0 ? t.count - 1 : null;
   return {
     id: t.id,
     state: t.state,
-    /** The form of the passphrase the frames of this transfer are made with (KDF id). */
+    /** The kind of the last frame handled: 0 when the transfer is unencrypted, else the form of the passphrase. */
     kdfId: t.kdfId,
+    /** Whether a frame of this transfer has been authenticated, which fixes its kind. */
+    authenticated: t.locked,
     kind: t.manifest ? t.manifest.kind : null,
     name: t.safeName,
     size: t.manifest ? t.manifest.size : null,
@@ -120,7 +176,7 @@ export class ReceiverSession {
     this._transfers = new Map();
     this._accepted = new Set();
     this._derivations = [];
-    /** The passphrase as UTF-8 bytes, in the form each KDF id derives from. */
+    /** The passphrase as UTF-8 bytes, in the form each encrypted KDF id derives from. */
     this._passwords = new Map();
     this._epoch = 0;
     this._disposed = false;
@@ -157,7 +213,7 @@ export class ReceiverSession {
     if (this._disposed) return;
     this._wipePasswords();
     if (typeof passphrase === 'string') {
-      for (const kdfId of SUPPORTED_KDF_IDS) {
+      for (const kdfId of ENCRYPTED_KDF_IDS) {
         const password = passwordBytes(passphrase, kdfId);
         if (password) this._passwords.set(kdfId, password);
       }
@@ -187,7 +243,7 @@ export class ReceiverSession {
       if (parsed.reason !== 'foreign') this._notice(parsed.reason);
       return null;
     }
-    const { kdfId, salt, nonce, header, cipher } = parsed.frame;
+    const { kdfId, salt, nonce, header, body } = parsed.frame;
     const id = bytesToHex(salt);
     let transfer = this._transfers.get(id);
     if (!transfer) {
@@ -204,14 +260,95 @@ export class ReceiverSession {
     ) {
       return null;
     }
+    // A transfer that has accepted an authenticated frame is that kind for good.
+    // A frame of any other kind is left alone, whatever it says about itself.
+    if (transfer.locked && transfer.kdfId !== kdfId) return null;
 
-    // The passphrase takes the form of the frame's KDF id, so a frame made
-    // with the other one needs the key derived all over again.
-    if (transfer.key && transfer.kdfId !== kdfId) {
+    const unauthenticated = kdfId === KDF_IDS.NONE;
+    if (unauthenticated) transfer.kdfId = kdfId;
+    const plain = unauthenticated ? body : await this._open(transfer, kdfId, nonce, header, body);
+    if (this._disposed || !plain) return null;
+
+    // Nothing is changed until the frame has held together.
+    let decoded;
+    try {
+      decoded = decodePlaintext(plain);
+    } catch (error) {
+      if (!(error instanceof ProtocolError)) console.error(error);
+      return this._reject(transfer, unauthenticated, 'malformed');
+    }
+    if (transfer.count !== 0 && decoded.count !== transfer.count) return this._reject(transfer, unauthenticated, 'inconsistent');
+
+    let manifest = null;
+    let safeName = '';
+    let index;
+    let chunk;
+    if (decoded.type === FRAME_TYPE.MANIFEST) {
+      if (transfer.manifest) return null; // already have it
+      if (decoded.manifest.size > this._maxBytes) return this._reject(transfer, unauthenticated, 'too-large');
+      if (decoded.manifest.kind === KIND.FILE) {
+        try {
+          safeName = sanitizeName(decoded.manifest.nameBytes);
+        } catch {
+          return this._reject(transfer, unauthenticated, 'malformed');
+        }
+      }
+      manifest = decoded.manifest;
+      index = 0;
+      chunk = decoded.lead;
+    } else {
+      index = decoded.index;
+      chunk = decoded.chunk;
+    }
+
+    // An authenticated frame that got this far is real, and the transfer is its
+    // own from here: whatever unencrypted frames put there first is forgotten.
+    if (!unauthenticated && transfer.unauthenticated) this._forgetContent(transfer);
+
+    transfer.count = decoded.count;
+    if (unauthenticated) transfer.unauthenticated = true;
+    else transfer.locked = true;
+    if (manifest) {
+      transfer.manifest = { kind: manifest.kind, size: manifest.size, hash: manifest.hash };
+      transfer.safeName = safeName;
+    }
+    if (!this._storeChunk(transfer, index, chunk, unauthenticated)) return null;
+
+    this._accept(text);
+    this._emit('progress', { transfer: snapshot(transfer) });
+    if (!transfer.manifest || transfer.receivedData < transfer.count - 1) return null;
+
+    transfer.state = TRANSFER_STATE.ASSEMBLING;
+    return this._assemble(transfer);
+  }
+
+  dispose() {
+    this._disposed = true;
+    for (const transfer of this._transfers.values()) this._dropChunks(transfer);
+    this._transfers.clear();
+    this._accepted.clear();
+    this._handlers.clear();
+    this._wipePasswords();
+  }
+
+  /**
+   * Authenticates and decrypts one encrypted frame, deriving the key for its
+   * kind when there is none. Returns the plaintext, or null when the frame is
+   * refused, still waiting for a passphrase, or failed.
+   * @param {Transfer} transfer
+   * @param {KdfId} kdfId
+   * @param {Uint8Array} nonce
+   * @param {Uint8Array} header
+   * @param {Uint8Array} body
+   * @returns {Promise<Uint8Array | null>}
+   */
+  async _open(transfer, kdfId, nonce, header, body) {
+    // The passphrase takes the form of the frame's KDF id, so a frame made with
+    // the other one needs a key of its own.
+    if (transfer.key && transfer.keyKdfId !== kdfId) {
       transfer.key = null;
       transfer.ivPrefix = null;
     }
-
     if (!transfer.key) {
       if (transfer.state === TRANSFER_STATE.DERIVING) return null;
       if (!this._passwords.get(kdfId)) {
@@ -234,6 +371,7 @@ export class ReceiverSession {
         const rawKey = await deriveKeyBytes(this._passwords.get(kdfId), transfer.salt);
         transfer.key = await importAesKey(rawKey, 'decrypt');
         transfer.ivPrefix = await deriveIvPrefix(transfer.salt);
+        transfer.keyKdfId = kdfId;
       } catch {
         return this._fail(transfer, 'key-derivation-failed');
       }
@@ -241,7 +379,7 @@ export class ReceiverSession {
       transfer.state = TRANSFER_STATE.ACTIVE;
     }
 
-    const plain = await open(transfer.key, buildIv(transfer.ivPrefix, nonce), header, cipher);
+    const plain = await open(transfer.key, buildIv(transfer.ivPrefix, nonce), header, body);
     if (this._disposed) return null;
     if (!plain) {
       transfer.failures += 1;
@@ -256,52 +394,7 @@ export class ReceiverSession {
     }
     transfer.failures = 0;
     transfer.successes += 1;
-
-    let decoded;
-    try {
-      decoded = decodePlaintext(plain);
-    } catch (error) {
-      if (!(error instanceof ProtocolError)) console.error(error);
-      return this._fail(transfer, 'malformed');
-    }
-
-    if (transfer.count !== 0 && decoded.count !== transfer.count) return this._fail(transfer, 'inconsistent');
-    transfer.count = decoded.count;
-
-    if (decoded.type === FRAME_TYPE.MANIFEST) {
-      if (transfer.manifest) return null; // already have it
-      const manifest = decoded.manifest;
-      if (manifest.size > this._maxBytes) return this._fail(transfer, 'too-large');
-      let safeName = '';
-      if (manifest.kind === KIND.FILE) {
-        try {
-          safeName = sanitizeName(manifest.nameBytes);
-        } catch {
-          return this._fail(transfer, 'malformed');
-        }
-      }
-      transfer.manifest = { kind: manifest.kind, size: manifest.size, hash: manifest.hash };
-      transfer.safeName = safeName;
-      if (!this._storeChunk(transfer, 0, decoded.lead)) return null;
-    } else if (!this._storeChunk(transfer, decoded.index, decoded.chunk)) {
-      return null;
-    }
-
-    this._accept(text);
-    this._emit('progress', { transfer: snapshot(transfer) });
-    if (!transfer.manifest || transfer.receivedData < transfer.count - 1) return null;
-
-    transfer.state = TRANSFER_STATE.ASSEMBLING;
-    return this._assemble(transfer);
-  }
-
-  dispose() {
-    this._disposed = true;
-    for (const transfer of this._transfers.values()) this._dropChunks(transfer);
-    this._transfers.clear();
-    this._accepted.clear();
-    this._handlers.clear();
-    this._wipePasswords();
+    return plain;
   }
 
   _accept(text) {
@@ -351,9 +444,36 @@ export class ReceiverSession {
     this._emit('notice', { code });
   }
 
-  _storeChunk(transfer, index, chunk) {
+  /**
+   * A frame that does not hold together. An authenticated one has proved that
+   * it belongs to the transfer, so something is wrong with the transfer itself
+   * and it is dropped. An unencrypted one has proved nothing, and it is the
+   * frame that is dropped: the transfer stays as it was.
+   * @param {Transfer} transfer
+   * @param {boolean} unauthenticated
+   * @param {string} code
+   * @returns {null}
+   */
+  _reject(transfer, unauthenticated, code) {
+    return unauthenticated ? this._dropFrame() : this._fail(transfer, code);
+  }
+
+  _dropFrame() {
+    this._notice('malformed-frame');
+    return null;
+  }
+
+  /**
+   * @param {Transfer} transfer
+   * @param {number} index
+   * @param {Uint8Array} chunk
+   * @param {boolean} [unauthenticated] the chunk came from a frame that proved nothing, so it may not fail the transfer
+   * @returns {boolean} whether the chunk was stored
+   */
+  _storeChunk(transfer, index, chunk, unauthenticated = false) {
     if (transfer.chunks.has(index)) return false;
     if (transfer.bytesReceived + chunk.length > this._maxBytes) {
+      if (unauthenticated) return false;
       this._fail(transfer, 'too-large');
       return false;
     }
@@ -361,6 +481,16 @@ export class ReceiverSession {
     transfer.bytesReceived += chunk.length;
     if (index > 0) transfer.receivedData += 1;
     return true;
+  }
+
+  _forgetContent(transfer) {
+    this._dropChunks(transfer);
+    transfer.manifest = null;
+    transfer.safeName = '';
+    transfer.count = 0;
+    transfer.receivedData = 0;
+    transfer.bytesReceived = 0;
+    transfer.unauthenticated = false;
   }
 
   _dropChunks(transfer) {
@@ -408,6 +538,8 @@ export class ReceiverSession {
       bytes: out,
       size,
       sha256: bytesToHex(digest),
+      /** False when the frames were in the clear, so no passphrase protected them. */
+      encrypted: !transfer.unauthenticated,
       receivedAt: this._now(),
     };
     transfer.state = TRANSFER_STATE.COMPLETE;

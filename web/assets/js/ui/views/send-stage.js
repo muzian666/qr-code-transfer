@@ -23,6 +23,8 @@ export function createSendStageView(app, params) {
   const { session, passphraseText, pinId, bytesToWipe } = params;
   if (pinId) app.staging.pin(pinId);
   const count = session.count;
+  // Without a passphrase nothing is encrypted: the codes say so, and so does this screen.
+  const encrypted = session.encrypted;
   const intervalMs = app.settings.intervalMs;
   let index = 0;
   let round = 1;
@@ -36,7 +38,7 @@ export function createSendStageView(app, params) {
   let fullscreen = false;
 
   const canvases = [
-    h('canvas', { class: 'stage__canvas', role: 'img', 'aria-label': '加密二维码，请用接收端扫描' }),
+    h('canvas', { class: 'stage__canvas', role: 'img', 'aria-label': encrypted ? '加密二维码，请用接收端扫描' : '未加密的二维码，请用接收端扫描' }),
     h('canvas', { class: 'stage__canvas', hidden: true }),
   ];
   const pausedCover = h('div', { class: 'stage__paused' }, '已暂停');
@@ -61,6 +63,14 @@ export function createSendStageView(app, params) {
     passRevealed = !passRevealed;
     renderPass();
   } });
+  // Where an encrypted transfer shows its passphrase, an unencrypted one says that it has none.
+  const protectionRow = encrypted
+    ? h('div', { class: 'passrow' }, h('span', null, '口令'), passValue, passToggle)
+    : h(
+        'p',
+        { class: 'stage__warn', role: 'status' },
+        '未加密：无需口令，接收端直接扫描。拍到二维码的人可以读出内容，也可以伪造内容，请对方核对校验码。',
+      );
   const pauseButton = button('暂停', { iconName: 'pause', onClick: () => setPaused(!paused), hidden: count === 1 });
   const fullscreenButton = button('全屏', { iconName: 'expand', onClick: () => {
     if (document.fullscreenElement) document.exitFullscreen?.();
@@ -82,16 +92,17 @@ export function createSendStageView(app, params) {
       'div',
       { class: 'stage__foot' },
       densityWarn,
-      h('div', { class: 'check' }, h('small', null, session.kind === KIND.FILE ? '校验码 · 接收端需核对' : '校验码 · 接收端可选核对'), h('span', { class: 'fingerprint' }, `${head} ···· ${tail}`)),
+      h('div', { class: 'check' }, h('small', null, session.kind === KIND.FILE ? '校验码 · 接收端需核对' : encrypted ? '校验码 · 接收端可选核对' : '校验码 · 未加密，请接收端核对'), h('span', { class: 'fingerprint' }, `${head} ···· ${tail}`)),
       fullHash,
       hashToggle,
-      h('div', { class: 'passrow' }, h('span', null, '口令'), passValue, passToggle),
+      protectionRow,
       h('div', { class: 'stage__controls' }, pauseButton, fullscreenButton, stopButton),
       h('p', { class: 'stage__hint' }, count === 1 ? '请用接收端的摄像头扫描这个二维码。' : '二维码会循环显示。接收端提示「接收完成」后，点击「结束传输」。'),
     ),
   );
 
   function renderPass() {
+    if (!encrypted) return;
     setText(passValue, passRevealed ? passphraseText : MASK);
     clear(passToggle);
     passToggle.append(icon(passRevealed ? 'eye-off' : 'eye', 16), passRevealed ? '隐藏' : '显示');

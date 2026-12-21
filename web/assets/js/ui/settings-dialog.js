@@ -3,7 +3,7 @@
  * cookies and no local storage, so a reload returns to the defaults.
  */
 
-import { ECC_OPTIONS, INTERVAL_OPTIONS, SIZE_OPTIONS, AUTO_WIPE_OPTIONS, optionSelect } from './options.js';
+import { ECC_OPTIONS, INTERVAL_OPTIONS, PROTECTION_OPTIONS, SIZE_OPTIONS, AUTO_WIPE_OPTIONS, optionSelect } from './options.js';
 import { h } from './dom.js';
 import { closeButton, createSwitch } from './layers.js';
 
@@ -16,10 +16,14 @@ function setting(title, description, control) {
   );
 }
 
-/** @param {import('./app.js').App} app */
-export function openSettings(app) {
+/**
+ * @param {import('./app.js').App} app
+ * @param {() => void} onClose called when the dialog goes, so that a view showing one of these settings can catch up
+ */
+export function openSettings(app, onClose) {
   app.layers.openDialog({
     label: '设置',
+    onClose,
     build(panel, close) {
       const settings = app.settings;
       panel.append(
@@ -71,6 +75,13 @@ export function openSettings(app) {
             optionSelect(ECC_OPTIONS, settings.ecc, (value) => {
               settings.ecc = value;
             }, { label: '默认纠错级别' }),
+          ),
+          setting(
+            '保护方式',
+            '不加密：无需口令，接收端直接扫描，但拍到二维码的人可以读出内容，也能伪造内容。口令加密：接收端必须输入发送端的口令。',
+            optionSelect(PROTECTION_OPTIONS, settings.protection, (value) => {
+              settings.protection = value;
+            }, { label: '保护方式' }),
           ),
           setting(
             '默认切换间隔',

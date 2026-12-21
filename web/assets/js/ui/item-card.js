@@ -61,6 +61,8 @@ export function createItemCard(app, entryId) {
     const isFile = entry.kind === KIND.FILE;
     const title = isFile ? entry.name || '未命名文件' : '文本消息';
     const chips = [];
+    // Nothing shows where an unencrypted item came from, so it is marked wherever it is listed.
+    if (entry.encrypted === false) chips.push(h('span', { class: 'chip chip--warn' }, '未加密'));
     if (entry.verified) chips.push(h('span', { class: 'chip chip--ok' }, '已核对'));
     else if (isFile) chips.push(h('span', { class: 'chip chip--warn' }, '待核对'));
 
@@ -120,7 +122,7 @@ export function createItemCard(app, entryId) {
         const disclosure = h(
           'details',
           { class: 'options' },
-          h('summary', { text: '核对校验码（可选）' }),
+          h('summary', { text: entry.encrypted === false ? '核对校验码（未加密，建议核对）' : '核对校验码（可选）' }),
           h('div', { style: { padding: '4px 16px 16px' } }, createVerifyForm({ sha256: entry.sha256, required: false, onVerified, onMismatch: () => playTone('error') }).element),
         );
         if (optionalOpen) disclosure.open = true;

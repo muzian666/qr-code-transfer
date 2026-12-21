@@ -196,32 +196,42 @@ export async function finishSending(device) {
   };
 }
 
+/**
+ * Chooses on the sending view how the transfer is protected: with a
+ * passphrase, or not encrypted at all, which is what the page starts with.
+ */
+export function chooseProtection(view, encrypted) {
+  click(buttonNamed(view, encrypted ? '口令加密' : '不加密'));
+}
+
 /** The sending device: types a message and starts showing its codes. */
-export async function sendText(device, text) {
+export async function sendText(device, text, { encrypted = true } = {}) {
   const { app, document } = device;
   app.settings.intervalMs = FRAME_INTERVAL_MS;
   click(buttonNamed(document.querySelector('#main'), '发送把文本'));
   const view = document.querySelector('#main .view');
   type(view.querySelector('textarea'), text);
-  const passphrase = view.querySelector('input[type=password]').value;
-  assert.match(passphrase, GENERATED, 'a generated one-time passphrase');
+  chooseProtection(view, encrypted);
+  const passphrase = encrypted ? view.querySelector('input[type=password]').value : null;
+  if (encrypted) assert.match(passphrase, GENERATED, 'a generated one-time passphrase');
   const planned = Number(squeezed(view.querySelector('.summary')).match(/帧数(\d+)/)[1]);
   click(buttonNamed(view, '开始传输'));
-  return { passphrase, planned, ...(await finishSending(device)) };
+  return { passphrase, encrypted, planned, ...(await finishSending(device)) };
 }
 
 /** The sending device: starts showing the codes of what was composed. */
-export async function startRelay(device) {
+export async function startRelay(device, { encrypted = true } = {}) {
   device.app.settings.intervalMs = FRAME_INTERVAL_MS;
   const view = device.document.querySelector('#main .view');
-  const passphrase = view.querySelector('input[type=password]').value;
-  assert.match(passphrase, GENERATED, 'a new generated one-time passphrase');
+  chooseProtection(view, encrypted);
+  const passphrase = encrypted ? view.querySelector('input[type=password]').value : null;
+  if (encrypted) assert.match(passphrase, GENERATED, 'a new generated one-time passphrase');
   click(buttonNamed(view, '开始传输'));
-  return { passphrase, ...(await finishSending(device)) };
+  return { passphrase, encrypted, ...(await finishSending(device)) };
 }
 
 /** The sending device: drops a file and starts showing its codes. */
-export async function sendFile(device, file) {
+export async function sendFile(device, file, { encrypted = true } = {}) {
   const { app, document } = device;
   app.settings.intervalMs = FRAME_INTERVAL_MS;
   click(buttonNamed(document.querySelector('#main'), '发送把文本'));
@@ -229,11 +239,12 @@ export async function sendFile(device, file) {
   click(buttonNamed(view, '文件'));
   view.querySelector('.dropzone').dispatchEvent(new StandInEvent('drop', { bubbles: true, cancelable: true, dataTransfer: { files: [file] } }));
   await waitFor(() => textIn(view.querySelector('.file-summary')).includes(squeeze(file.name)), 'the picked file to be shown');
-  const passphrase = view.querySelector('input[type=password]').value;
-  assert.match(passphrase, GENERATED, 'a generated one-time passphrase');
+  chooseProtection(view, encrypted);
+  const passphrase = encrypted ? view.querySelector('input[type=password]').value : null;
+  if (encrypted) assert.match(passphrase, GENERATED, 'a generated one-time passphrase');
   const planned = Number(squeezed(view.querySelector('.summary')).match(/帧数(\d+)/)[1]);
   click(buttonNamed(view, '开始传输'));
-  return { passphrase, planned, ...(await finishSending(device)) };
+  return { passphrase, encrypted, planned, ...(await finishSending(device)) };
 }
 
 /** A canvas that shows any QR code at all, as another application might. */
@@ -308,10 +319,14 @@ export async function scanCodes(device, frames) {
   return stream;
 }
 
-/** Opens the receive view, confirms the passphrase and starts the camera on the codes. */
-export async function startCamera(device, { passphrase, frames }) {
+/**
+ * Opens the receive view, confirms the passphrase and starts the camera on the codes.
+ * Without a passphrase the camera starts on its own: a transfer that was not
+ * encrypted needs none.
+ */
+export async function startCamera(device, { passphrase = null, frames }) {
   openReceive(device);
-  confirmPassphrase(device.document, passphrase);
+  if (passphrase !== null) confirmPassphrase(device.document, passphrase);
   return scanCodes(device, frames);
 }
 

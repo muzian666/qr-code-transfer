@@ -12,6 +12,7 @@ import { DEFAULT_ECC, DEFAULT_SIZE_PRESET } from '../qr/capacity.js';
 import { createDecoder } from '../qr/decode.js';
 import { h, icon, setText } from './dom.js';
 import { confirmDialog, createLayers } from './layers.js';
+import { DEFAULT_PROTECTION } from './options.js';
 import { setSoundEnabled } from './sound.js';
 import { openSettings } from './settings-dialog.js';
 import { openStaging } from './staging-drawer.js';
@@ -28,7 +29,9 @@ const VIEWS = {
   receive: createReceiveView,
 };
 
-/** @type {{ autoWipeMinutes: number, maskOnBlur: boolean, sound: boolean, qrSize: string, ecc: string, intervalMs: number }} */
+/**
+ * @type {{ autoWipeMinutes: number, maskOnBlur: boolean, sound: boolean, qrSize: string, ecc: string, intervalMs: number, protection: string }}
+ */
 export const DEFAULT_SETTINGS = Object.freeze({
   autoWipeMinutes: 15,
   maskOnBlur: true,
@@ -36,6 +39,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
   qrSize: DEFAULT_SIZE_PRESET,
   ecc: DEFAULT_ECC,
   intervalMs: 250,
+  // No passphrase and nothing encrypted, until the operator chooses otherwise.
+  protection: DEFAULT_PROTECTION,
 });
 
 const ACTIVITY_EVENTS = ['pointerdown', 'keydown', 'touchstart', 'wheel'];
@@ -95,7 +100,7 @@ export class App {
     window.scrollTo(0, 0);
   }
 
-  /** Re-enters the send view with a received item, to relay it under a new passphrase. */
+  /** Re-enters the send view with a received item, to relay it on to another device. */
   forward(entry) {
     this.navigate('send', { forward: entry });
   }
@@ -126,8 +131,9 @@ export class App {
     openStaging(this);
   }
 
+  /** The view behind the dialog is told when it closes, in case a setting it shows has changed. */
   openSettings() {
-    openSettings(this);
+    openSettings(this, () => this.view?.onSettingsClosed?.());
   }
 
   /** Registers a callback that re-hides sensitive content. Returns its removal. */

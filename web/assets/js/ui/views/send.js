@@ -1,7 +1,11 @@
 /**
- * Compose a transfer: choose the content, set a passphrase, pick the QR
- * settings, and start. Also used to forward an item from the staging area,
- * which is re-encrypted under a new passphrase.
+ * Compose a transfer: choose the content, decide how it is protected, pick the
+ * QR settings, and start. Also used to forward an item from the staging area.
+ *
+ * A transfer is protected by a passphrase, or not at all. No passphrase is the
+ * default: nothing is encrypted, no one has to type anything on the receiving
+ * side, and anyone who photographs the codes can read them. The page says so
+ * wherever the choice is made and wherever such a transfer is shown.
  */
 
 import { sha256 } from '../../protocol/cipher.js';
@@ -13,7 +17,7 @@ import { CapacityError, MIN_CHUNK_BYTES, frameCapacity, planTransfer, presetById
 import { bytesToHex, utf8Encode, wipe } from '../../util/bytes.js';
 import { button, clear, h, icon, setText } from '../dom.js';
 import { fingerprintParts, formatBytes, formatDuration } from '../format.js';
-import { ECC_OPTIONS, INTERVAL_OPTIONS, SIZE_OPTIONS, optionSelect } from '../options.js';
+import { ECC_OPTIONS, INTERVAL_OPTIONS, PROTECTION_OPTIONS, SIZE_OPTIONS, optionSelect } from '../options.js';
 import { createPassphraseField } from '../passphrase-field.js';
 
 const MAX_TEXT_BYTES = 256 * 1024;
@@ -37,6 +41,8 @@ export function createSendView(app, params = {}) {
   let readToken = 0;
   let busy = false;
   let handover = false;
+  // No passphrase unless asked for. The choice lasts as long as the page is open, like the other settings.
+  let protection = app.settings.protection === 'passphrase' ? 'passphrase' : 'none';
 
   // --- source -------------------------------------------------------------
 
@@ -74,12 +80,28 @@ export function createSendView(app, params = {}) {
           'div',
           null,
           h('div', { class: 'file-summary__name' }, relayEntry.name || (relayEntry.kind === KIND.FILE ? '未命名文件' : '文本消息')),
-          h('div', { class: 'file-summary__meta' }, `来自暂留区 · ${formatBytes(relayEntry.size)} · 将用新的口令重新加密`),
+          h('div', { class: 'file-summary__meta' }, `来自暂留区 · ${formatBytes(relayEntry.size)} · 将按下面的保护方式重新生成二维码`),
         ),
       )
     : null;
 
-  // --- passphrase, options, summary ----------------------------------------
+  // --- protection, options, summary ----------------------------------------
+
+  const protectionLabel = h('span', { class: 'field__label', id: 'protection-label' }, '保护方式');
+  const protectionSeg = h(
+    'div',
+    { class: 'seg', role: 'group', 'aria-labelledby': 'protection-label' },
+    ...PROTECTION_OPTIONS.map(([value, label, iconName]) =>
+      h('button', { class: 'seg__item', type: 'button', onclick: () => setProtection(value) }, icon(iconName, 18), label),
+    ),
+  );
+  const protectionButtons = [...protectionSeg.children];
+  const clearWarning = h(
+    'div',
+    { class: 'callout callout--warn' },
+    icon('alert', 18),
+    h('span', null, '不加密：无需口令，接收端直接扫描。拍到二维码的人可以读出内容，也可以伪造内容。敏感内容请改用「口令加密」。'),
+  );
 
   const passphrase = createPassphraseField({
     generate: true,
@@ -113,7 +135,16 @@ export function createSendView(app, params = {}) {
     { class: 'view' },
     h('div', { class: 'view__head' }, backControl(app), h('h1', { text: isRelay ? '转发暂留区内容' : '发送' })),
     h('section', { class: 'card stack' }, relayCard, seg, sourcePanel, sourceIssue),
-    h('section', { class: 'card stack' }, passphrase.element, h('details', { class: 'options' }, h('summary', { text: '二维码设置' }), h('div', { class: 'options__grid' }, field('二维码尺寸', sizeSelect), field('纠错级别', eccSelect), field('切换间隔', intervalSelect))), summary, startButton),
+    h(
+      'section',
+      { class: 'card stack' },
+      h('div', { class: 'field' }, protectionLabel, protectionSeg),
+      clearWarning,
+      passphrase.element,
+      h('details', { class: 'options' }, h('summary', { text: '二维码设置' }), h('div', { class: 'options__grid' }, field('二维码尺寸', sizeSelect), field('纠错级别', eccSelect), field('切换间隔', intervalSelect))),
+      summary,
+      startButton,
+    ),
   );
 
   // --- behaviour -----------------------------------------------------------
@@ -133,6 +164,24 @@ export function createSendView(app, params = {}) {
     renderSegment();
     renderSource();
     refresh();
+  }
+
+  function renderProtection() {
+    protectionButtons.forEach((control, i) => control.setAttribute('aria-pressed', String(protection === PROTECTION_OPTIONS[i][0])));
+    const encrypted = protection === 'passphrase';
+    clearWarning.hidden = encrypted;
+    passphrase.element.hidden = !encrypted;
+    if (!encrypted) passphrase.mask();
+  }
+
+  /** @param {string} next the protection chosen, 'none' or 'passphrase' */
+  function setProtection(next) {
+    if (busy || protection === next) return;
+    protection = next;
+    app.settings.protection = next;
+    renderProtection();
+    refresh();
+    if (protection === 'passphrase') passphrase.focus();
   }
 
   function renderSource() {
@@ -251,7 +300,8 @@ export function createSendView(app, params = {}) {
     if (!content) return {};
     if (content.bytes.length > MAX_PLAINTEXT_BYTES) return { issue: `内容过大，最多 ${formatBytes(MAX_PLAINTEXT_BYTES)}。` };
     if (content.kind === KIND.TEXT && content.bytes.length > MAX_TEXT_BYTES) return { issue: `文本过长，最多 ${formatBytes(MAX_TEXT_BYTES)}。` };
-    const capacity = frameCapacity(presetById(app.settings.qrSize).version, app.settings.ecc);
+    // Without a tag to carry, each frame has that much more room.
+    const capacity = frameCapacity(presetById(app.settings.qrSize).version, app.settings.ecc, { encrypted: protection === 'passphrase' });
     const maxNameBytes = capacity.plaintextBytes - manifestPlaintextLength(0, 0) - MIN_CHUNK_BYTES;
     const nameBytes = content.kind === KIND.FILE ? encodeName(content.name, maxNameBytes).length : 0;
     try {
@@ -271,6 +321,7 @@ export function createSendView(app, params = {}) {
     clear(summary);
     const intervalMs = app.settings.intervalMs;
     const cells = [
+      ['保护方式', protection === 'passphrase' ? '口令加密' : '不加密'],
       ['帧数', String(plan.count)],
       ['每帧数据', `${plan.chunkSize} 字节`],
       ['二维码', `${capacity.modules}×${capacity.modules} · 纠错 ${capacity.ecc}`],
@@ -298,8 +349,9 @@ export function createSendView(app, params = {}) {
     } else {
       summary.hidden = true;
     }
-    // A weak passphrase does not block the transfer; it only asks for confirmation.
-    startButton.disabled = busy || !content || !result.plan || !passphrase.value;
+    // Without a passphrase there is nothing to wait for. With one, a weak
+    // passphrase does not block the transfer either: it only asks for confirmation.
+    startButton.disabled = busy || !content || !result.plan || (protection === 'passphrase' && !passphrase.value);
     app.setViewDirty(!isRelay && Boolean(content));
   }
 
@@ -307,46 +359,49 @@ export function createSendView(app, params = {}) {
     if (busy || startButton.disabled) return;
     const content = currentContent();
     if (!content) return;
-    // A weak passphrase is allowed, but only once the operator has been told what it means.
-    const strength = passphrase.strength;
-    if (!strength.acceptable) {
-      busy = true;
-      startButton.disabled = true;
-      const proceed = await app.confirm({
-        title: '口令强度不足',
-        message: `这个口令估算只有约 ${Math.round(strength.bits)} 位强度。拍到二维码的人可以不受限制地反复尝试口令，口令越弱越快被猜中，内容也就会泄露。建议点「生成」换一个一次性口令。仍要用这个口令传输吗？`,
-        confirmLabel: '仍然传输',
-        danger: true,
-      });
-      busy = false;
-      refresh();
-      if (!proceed) {
-        passphrase.focus();
-        return;
+    const encrypted = protection === 'passphrase';
+    const code = passphrase.value;
+    if (encrypted) {
+      // A weak passphrase is allowed, but only once the operator has been told what it means.
+      const strength = passphrase.strength;
+      if (!strength.acceptable) {
+        busy = true;
+        startButton.disabled = true;
+        const proceed = await app.confirm({
+          title: '口令强度不足',
+          message: `这个口令估算只有约 ${Math.round(strength.bits)} 位强度。拍到二维码的人可以不受限制地反复尝试口令，口令越弱越快被猜中，内容也就会泄露。建议点「生成」换一个一次性口令。仍要用这个口令传输吗？`,
+          confirmLabel: '仍然传输',
+          danger: true,
+        });
+        busy = false;
+        refresh();
+        if (!proceed) {
+          passphrase.focus();
+          return;
+        }
       }
     }
-    const code = passphrase.value;
     busy = true;
     startButton.disabled = true;
     clear(startButton);
-    startButton.append(icon('send', 18), '正在加密并派生密钥…');
+    startButton.append(icon('send', 18), encrypted ? '正在加密并派生密钥…' : '正在生成二维码…');
     try {
-      const session = await SenderSession.create({
-        kind: content.kind,
-        name: content.name,
-        bytes: content.bytes,
-        passphrase: code,
-        version: presetById(app.settings.qrSize).version,
-        ecc: app.settings.ecc,
-        // A weak passphrase has been confirmed above, if there was one.
-        allowWeakPassphrase: true,
-      });
+      const contentFields = { kind: content.kind, name: content.name, bytes: content.bytes, version: presetById(app.settings.qrSize).version, ecc: app.settings.ecc };
+      const session = encrypted
+        ? await SenderSession.create({
+            ...contentFields,
+            passphrase: code,
+            // A weak passphrase has been confirmed above, if there was one.
+            allowWeakPassphrase: true,
+          })
+        : // No passphrase was chosen, which the page says plainly. Nothing is encrypted.
+          await SenderSession.create({ ...contentFields, allowUnencrypted: true });
       // The session now reads these bytes on the stage view, which wipes them when it ends.
       handover = true;
       app.navigate('send-stage', {
         session,
         // Shown as it was typed, with its dashes if it has any: the receiver may type it either way.
-        passphraseText: passphrase.raw,
+        passphraseText: encrypted ? passphrase.raw : null,
         pinId: relayEntry ? relayEntry.id : null,
         bytesToWipe: relayEntry ? null : content.bytes,
       });
@@ -362,11 +417,21 @@ export function createSendView(app, params = {}) {
 
   renderSegment();
   renderSource();
+  renderProtection();
   refresh();
   const offMask = app.addMask(() => passphrase.mask());
 
   return {
     element,
+    /** A protection choice made in the settings dialog shows here too, so that what this page
+     *  shows is always what will be sent. */
+    onSettingsClosed() {
+      const next = app.settings.protection === 'passphrase' ? 'passphrase' : 'none';
+      if (next === protection || busy) return;
+      protection = next;
+      renderProtection();
+      refresh();
+    },
     unmount() {
       offMask();
       if (picked) {

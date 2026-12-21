@@ -1,5 +1,7 @@
 /**
- * The plaintext carried inside each frame's AEAD.
+ * The plaintext carried inside each frame: in the clear for an unencrypted
+ * frame, inside the AEAD for an encrypted one. The layout is the same either
+ * way.
  *
  *   offset  size  field
  *   0       2     frame index (0 = manifest)
@@ -27,18 +29,19 @@
  * receiver does not need to know chunkSize: it concatenates chunks in index
  * order and checks the length and the hash from the manifest.
  *
- * A frame's plaintext is always as long as the frame can carry. The sender
- * pads what the fields leave over with zero bytes before encryption, so the
+ * A frame's plaintext is always as long as the frame can carry, encrypted or
+ * not. The sender pads what the fields leave over with zero bytes, so the
  * length of a frame never gives away the length of its chunk. Only the length
  * fields inside the plaintext say where a chunk ends; what follows is padding.
  *
- * The padding is zero, not random, because a frame is not encrypted once: the
- * sender drops frames from its cache and encrypts them again when the transfer
- * loops. A frame always goes out under the same nonce, so it must encrypt to
- * the same bytes every time. Two different plaintexts under one nonce would
- * break AES-GCM: the difference of the two ciphertexts would show exactly
- * where the content ends and the padding begins, and the authentication would
- * no longer hold. The receiver therefore accepts zero padding only.
+ * The padding is zero, not random, because an encrypted frame is not
+ * encrypted once: the sender drops frames from its cache and encrypts them
+ * again when the transfer loops. A frame always goes out under the same
+ * nonce, so it must encrypt to the same bytes every time. Two different
+ * plaintexts under one nonce would break AES-GCM: the difference of the two
+ * ciphertexts would show exactly where the content ends and the padding
+ * begins, and the authentication would no longer hold. The receiver therefore
+ * accepts zero padding only.
  */
 
 import { truncateUtf8, utf8Decode, utf8Encode } from '../util/bytes.js';
@@ -77,7 +80,7 @@ function isZero(bytes) {
   return true;
 }
 
-/** `plaintextLength` is the capacity of the frame; the rest of it is random padding. */
+/** `plaintextLength` is the capacity of the frame; the rest of it is zero padding. */
 export function encodeManifest({ count, kind, nameBytes, size, hash, lead, plaintextLength }) {
   if (!Number.isSafeInteger(plaintextLength) || plaintextLength < manifestPlaintextLength(nameBytes.length, lead.length)) {
     throw new RangeError('manifest does not fit');

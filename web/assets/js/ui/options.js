@@ -3,6 +3,17 @@
 import { ECC_LEVELS, SIZE_PRESETS } from '../qr/capacity.js';
 import { h } from './dom.js';
 
+/**
+ * How a transfer is protected, as [value, label, icon]. The first is the
+ * default: no passphrase and nothing encrypted, so nobody has to type anything
+ * to receive. The second is a passphrase, without which the codes cannot be read.
+ */
+export const PROTECTION_OPTIONS = [
+  ['none', '不加密', 'zap'],
+  ['passphrase', '口令加密', 'lock'],
+];
+export const DEFAULT_PROTECTION = PROTECTION_OPTIONS[0][0];
+
 export const INTERVAL_OPTIONS = [
   [100, '很快 · 约 10 帧/秒'],
   [150, '快 · 约 6 帧/秒'],
@@ -28,7 +39,13 @@ export const AUTO_WIPE_OPTIONS = [
   [0, '不自动清空'],
 ];
 
-/** options: array of [value, label]. */
+/**
+ * options: array of [value, label].
+ * @param {Array<Array<string | number>>} options
+ * @param {string | number} value
+ * @param {(value: string) => void} onChange
+ * @param {{ label?: string }} [meta]
+ */
 export function optionSelect(options, value, onChange, { label } = {}) {
   const el = h(
     'select',

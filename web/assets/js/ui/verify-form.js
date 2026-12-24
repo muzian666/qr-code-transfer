@@ -1,15 +1,20 @@
 /**
- * The human checksum check. The user reads the fingerprint on the sending
- * screen and types its first and last four characters here. Until they match,
- * this component never shows the received hash, so the comparison has to be
- * made against the other screen and not against this one.
+ * The human checksum check. The user reads the check code on the sending
+ * screen and types its first and last eight characters here. Until they
+ * match, this component never shows the received code, so the comparison has
+ * to be made against the other screen and not against this one.
+ *
+ * Eight characters at each end are 64 bits: a forger who knows the content
+ * cannot make another one with the same two ends in any useful time. Four
+ * took under a minute to grind.
  */
 
+import { CHECK_CODE_CHARS } from '../protocol/checkcode.js';
 import { button, clear, h, icon, setText } from './dom.js';
 import { fingerprintParts } from './format.js';
 import { t } from './i18n.js';
 
-const PART_LENGTH = 4;
+const PART_LENGTH = CHECK_CODE_CHARS;
 let verifySeq = 0;
 
 function makePart(id, labelText) {
@@ -31,9 +36,14 @@ function makePart(id, labelText) {
   return { input, wrap };
 }
 
-/** Returns { element, focus, isVerified }. */
-export function createVerifyForm({ sha256, required = true, onVerified, onMismatch } = {}) {
-  const expected = fingerprintParts(sha256, PART_LENGTH);
+/**
+ * @param {{ fingerprint: string, legacy?: boolean, onVerified?: () => void, onMismatch?: () => void }} options
+ *   `fingerprint` is the hex the check code is read from; `legacy` says the
+ *   sending screen is an older version that shows only four characters at each end
+ * Returns { element, focus, isVerified }.
+ */
+export function createVerifyForm({ fingerprint, legacy = false, onVerified, onMismatch } = {}) {
+  const expected = fingerprintParts(fingerprint, PART_LENGTH);
   let verified = false;
 
   verifySeq += 1;
@@ -46,13 +56,7 @@ export function createVerifyForm({ sha256, required = true, onVerified, onMismat
   const element = h(
     'div',
     { class: 'verify' },
-    h(
-      'p',
-      { class: 'field__hint' },
-      required
-        ? t('verify.hint.required')
-        : t('verify.hint.optional'),
-    ),
+    h('p', { class: 'field__hint' }, legacy ? t('verify.hint.legacy', { n: PART_LENGTH }) : t('verify.hint.required', { n: PART_LENGTH })),
     h('div', { class: 'verify__row' }, head.wrap, h('span', { class: 'verify__dots', 'aria-hidden': 'true' }, '····'), tail.wrap, confirmButton),
     status,
   );

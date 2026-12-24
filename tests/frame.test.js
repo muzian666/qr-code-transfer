@@ -7,7 +7,9 @@ import {
   KDF_ID,
   KDF_IDS,
   MIN_FRAME_LEN,
+  PROTOCOL_VERSION,
   SUPPORTED_KDF_IDS,
+  SUPPORTED_VERSIONS,
   buildFrame,
   buildHeader,
   encodeFrameText,
@@ -61,18 +63,25 @@ test('header layout of an encrypted frame: nothing in it depends on the content 
   assert.equal(HEADER_LEN, 25);
   assert.equal(header.length, HEADER_LEN);
   assert.equal(KDF_ID, KDF_IDS.ARGON2ID_V2, 'new encrypted frames go out with the current KDF id');
-  assert.deepEqual([...header.subarray(0, 5)], [0x51, 0x54, 0x58, 0x01, KDF_ID]); // "QTX" v1 argon2id over the canonical passphrase
+  assert.equal(PROTOCOL_VERSION, 0x02, 'new frames go out with protocol version 2');
+  assert.deepEqual([...header.subarray(0, 5)], [0x51, 0x54, 0x58, 0x02, KDF_ID]); // "QTX" v2 argon2id over the canonical passphrase
   assert.equal(header[4], 0x02);
   assert.deepEqual(header.subarray(5, 21), salt);
   assert.deepEqual([...header.subarray(21, 25)], [10, 11, 12, 13]);
   assert.throws(() => buildHeader(salt.subarray(0, 8), nonce), RangeError);
   assert.throws(() => buildHeader(salt, nonce.subarray(0, 2)), RangeError);
+  // Version 1 can still be built, the way an older sender did, and nothing else can.
+  assert.deepEqual([...SUPPORTED_VERSIONS], [0x02, 0x01]);
+  assert.equal(buildHeader(salt, nonce, KDF_ID, 0x01)[3], 0x01);
+  for (const bad of [0x00, 0x03, 0x7f, 0xff, -1, 1.5, NaN]) {
+    assert.throws(() => buildHeader(salt, nonce, KDF_ID, bad), RangeError, String(bad));
+  }
 });
 
 test('an unencrypted frame says so, and its nonce is the frame index in the clear', () => {
   assert.equal(KDF_IDS.NONE, 0x00);
   const header = buildHeader(salt, plainNonceForIndex(5), KDF_IDS.NONE);
-  assert.deepEqual([...header], [0x51, 0x54, 0x58, 0x01, 0x00, ...salt, 0, 0, 0, 5]);
+  assert.deepEqual([...header], [0x51, 0x54, 0x58, 0x02, 0x00, ...salt, 0, 0, 0, 5]);
   // The first version's id can still be named, for forged frames in the tests.
   assert.equal(buildHeader(salt, plainNonceForIndex(0), KDF_IDS.ARGON2ID_V1)[4], 0x01);
   // Any other id is a mistake. (None at all is not: the header then goes out encrypted, as headers do by default.)
@@ -90,6 +99,7 @@ test('text round-trips through build and parse', () => {
   const { frame, header, cipher, nonce } = makeFrame();
   const parsed = parseFrameText(encodeFrameText(frame));
   assert.equal(parsed.ok, true);
+  assert.equal(parsed.frame.version, PROTOCOL_VERSION);
   assert.equal(parsed.frame.kdfId, KDF_IDS.ARGON2ID_V2);
   assert.deepEqual(parsed.frame.salt, salt);
   assert.deepEqual(parsed.frame.nonce, nonce);
@@ -142,6 +152,15 @@ test('a newer protocol version or unknown KDF is reported, not parsed', () => {
   };
   assert.deepEqual(parseFrameText(bump(3)), { ok: false, reason: 'unsupported-version' });
   assert.deepEqual(parseFrameText(bump(4)), { ok: false, reason: 'unsupported-kdf' });
+  // Both protocol versions are read, and the frame says which it is; version 0 and 3 are not.
+  const versioned = (version) => {
+    const copy = frame.slice();
+    copy[3] = version;
+    return parseFrameText(encodeFrameText(copy));
+  };
+  assert.equal(versioned(0x01).frame.version, 0x01, 'a frame of the first versions still parses');
+  assert.equal(versioned(0x02).frame.version, 0x02);
+  for (const version of [0x00, 0x03, 0x7f, 0xff]) assert.deepEqual(versioned(version), { ok: false, reason: 'unsupported-version' }, `version ${version}`);
   // Every kind this build reads, and nothing else. An unencrypted frame bumped by one is an
   // encrypted one, which is still a frame; bumped again it is not.
   const kinds = (kdfId) => {

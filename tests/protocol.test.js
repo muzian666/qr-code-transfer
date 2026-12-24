@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createCipheriv, createHash } from 'node:crypto';
 import { test } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 import {
   HEADER_LEN,
@@ -12,6 +13,8 @@ import {
   nonceForIndex,
   plainNonceForIndex,
 } from '../web/assets/js/protocol/frame.js';
+import { buildIv, deriveIvPrefix, deriveNonceMask, seal } from '../web/assets/js/protocol/cipher.js';
+import { deriveKeyBytes, importAesKey, passwordBytes } from '../web/assets/js/protocol/kdf.js';
 import { KIND, encodeData, encodeManifest, encodeName, manifestPlaintextLength } from '../web/assets/js/protocol/message.js';
 import { ReceiverSession, LIMITS, TRANSFER_STATE, MAX_PLAINTEXT_BYTES } from '../web/assets/js/protocol/receiver.js';
 import { SenderSession, WeakPassphraseError } from '../web/assets/js/protocol/sender.js';
@@ -27,7 +30,7 @@ const OTHER_PASSPHRASE = 'a different unit-test pass phrase';
 const WALLET_TEXT =
   'bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh\n0x71C7656EC7ab88b098defB751B7401B5f6d8976F\n尊敬的客户：您的收款地址如下。';
 
-const EVENTS = ['complete', 'progress', 'error', 'passphrase-required', 'passphrase-rejected', 'notice'];
+const EVENTS = ['complete', 'progress', 'error', 'passphrase-required', 'passphrase-rejected', 'passphrase-accepted', 'forget', 'notice'];
 
 function listen(receiver) {
   const events = [];
@@ -305,8 +308,10 @@ test('tampered frames are refused and the untouched transfer still completes', a
   assert.equal(received(), 0);
 
   // Frames that are not ours at all, or are damaged, only produce notices, or nothing.
+  // The same code, with the bytes that name the protocol version and the key derivation changed.
+  // (Version 2 being the current one, the probe for "newer" is 3.)
   await receiver.ingestText('https://example.com/');
-  await receiver.ingestText(tampered((f) => { f[3] = 0x02; }));
+  await receiver.ingestText(tampered((f) => { f[3] = 0x03; }));
   await receiver.ingestText(tampered((f) => { f[4] = 0x7f; }));
   await receiver.ingestText(text.slice(0, text.length - 40)); // cut short
   await receiver.ingestText('UCAW50' + text.slice(6).replace(/A/g, 'B'));
@@ -486,7 +491,7 @@ test('a frame that is encrypted a second time comes out byte for byte the same',
 });
 
 test('a whole frame, built from the specification with OpenSSL alone, is accepted', async () => {
-  // The vector of docs/SECURITY.md, rebuilt here step by step from the written rules with
+  // The vectors of docs/SECURITY.md, rebuilt here step by step from the written rules with
   // nothing of this application but the receiver: the key comes from kdf.test.js.
   const salt = Buffer.from('000102030405060708090a0b0c0d0e0f', 'hex');
   const key = Buffer.from('14a6498a6a0a0067a67aa586a81a5f5292dd9e4df45159eaef2d3c286d12ee43', 'hex');
@@ -510,10 +515,6 @@ test('a whole frame, built from the specification with OpenSSL alone, is accepte
     return x >>> 0;
   };
 
-  // The header: magic, version, KDF, salt, and the nonce of frame 0.
-  const header = Buffer.concat([Buffer.from([0x51, 0x54, 0x58, 0x01, 0x02]), salt, Buffer.alloc(4)]);
-  header.writeUInt32BE(mix32(mask), 21);
-
   // The plaintext of the manifest frame, in a version 10 / M frame of 207 bytes.
   const plain = Buffer.alloc(207 - 25 - 16);
   plain.writeUInt16BE(1, 2); // one frame
@@ -525,9 +526,17 @@ test('a whole frame, built from the specification with OpenSSL alone, is accepte
   plain.writeUInt16BE(content.length, 49);
   content.copy(plain, 51);
 
-  const cipher = createCipheriv('aes-256-gcm', key, Buffer.concat([ivPrefix, header.subarray(21)]));
-  cipher.setAAD(header);
-  const frame = Buffer.concat([header, cipher.update(plain), cipher.final(), cipher.getAuthTag()]);
+  /** The frame of protocol version `version`: magic, version, KDF, salt, the nonce of frame 0, then the sealed plaintext. */
+  const build = (version) => {
+    const header = Buffer.concat([Buffer.from([0x51, 0x54, 0x58, version, 0x02]), salt, Buffer.alloc(4)]);
+    header.writeUInt32BE(mix32(mask), 21);
+    const cipher = createCipheriv('aes-256-gcm', key, Buffer.concat([ivPrefix, header.subarray(21)]));
+    cipher.setAAD(header);
+    return Buffer.concat([header, cipher.update(plain), cipher.final(), cipher.getAuthTag()]);
+  };
+
+  // Version 1, which every version before the check code covered the manifest sent.
+  const frame = build(1);
   assert.equal(
     bytesToHex(new Uint8Array(frame)),
     '5154580102000102030405060708090a0b0c0d0e0f6a61e4b89a409bf707b0de55e4ae4ac6e6568cd023f0e63086eb8fff5cde5debc29aff091c31a0db82693ebd55f0b2a25ee8c8a09e5d0c6657cd9afded53c7015954bd533d666df48c0660f5a8c0a5541bb56e93af330175516d0b7432cf608f6bc48414d5403b0cae4f59e5421286d6b8ee9430f4465856c4a0d29114d943433828b1dbeebe264c13711be4c78fa0daf623e64017261498f44ae2e8d31c020ab6371841a9438df7795e0b99ff9510daf3e673e1a57e7b545f9f',
@@ -535,15 +544,42 @@ test('a whole frame, built from the specification with OpenSSL alone, is accepte
   );
   assert.equal(createHash('sha256').update(frame).digest('hex'), '70c6af50412984e9e8573433f17122777933165f50e79152f23e9c914502ccd2');
 
-  // The other test sender builds the same frame, and the receiver takes it.
-  const { frames } = await manualFrames({ bytes: new Uint8Array(content), passphrase: PASSPHRASE, version: 10, ecc: 'M' });
-  assert.equal(frames[0], base45Encode(new Uint8Array(frame)));
+  // The other test sender builds the same frame when asked for version 1, and the receiver takes it:
+  // as an older sender's transfer, whose check code is the plain content hash.
+  const old = await manualFrames({ bytes: new Uint8Array(content), passphrase: PASSPHRASE, version: 10, ecc: 'M', protocolVersion: 1 });
+  assert.equal(old.frames[0], base45Encode(new Uint8Array(frame)));
+  const contentHash = '893172dfdcad692fac4bece098717fc451d4da2e054b694bc8e64f0c67361336';
   const receiver = new ReceiverSession();
   receiver.setPassphrase(PASSPHRASE);
-  const item = await receiver.ingestText(frames[0]);
+  const item = await receiver.ingestText(old.frames[0]);
   assert.equal(utf8Decode(item.bytes), 'interop test vector');
-  assert.equal(item.sha256, '893172dfdcad692fac4bece098717fc451d4da2e054b694bc8e64f0c67361336');
+  assert.equal(item.sha256, contentHash);
+  assert.equal(item.legacyCheck, true, 'a version 1 sender showed nothing but the content hash');
+  assert.equal(item.fingerprint, contentHash, 'so that is what the receiver asks to be compared');
+
+  // Version 2, the current one: the same frame with one byte changed, which is inside the
+  // authenticated data and so changes the tag and every ciphertext byte after the first block.
+  const current = build(2);
+  assert.equal(
+    bytesToHex(new Uint8Array(current)),
+    '5154580202000102030405060708090a0b0c0d0e0f6a61e4b89a409bf707b0de55e4ae4ac6e6568cd023f0e63086eb8fff5cde5debc29aff091c31a0db82693ebd55f0b2a25ee8c8a09e5d0c6657cd9afded53c7015954bd533d666df48c0660f5a8c0a5541bb56e93af330175516d0b7432cf608f6bc48414d5403b0cae4f59e5421286d6b8ee9430f4465856c4a0d29114d943433828b1dbeebe264c13711be4c78fa0daf623e64017261498f44ae2e8d31c020ab6371841a9438df7795e2916fe2d60de4378784d3555c4087eb0',
+    'the frame the specification describes',
+  );
+  assert.equal(createHash('sha256').update(current).digest('hex'), '2fd21638473e798aba4a1f6dafadeb6e70d7d8ffeb23641372d0ea9618f47b93');
+  const made = await manualFrames({ bytes: new Uint8Array(content), passphrase: PASSPHRASE, version: 10, ecc: 'M' });
+  assert.equal(made.frames[0], base45Encode(new Uint8Array(current)), 'the test sender and OpenSSL agree on version 2');
+  const real = await SenderSession.create({ kind: KIND.TEXT, bytes: new Uint8Array(content), passphrase: PASSPHRASE, version: 10, ecc: 'M', saltHex: DEFAULT_SALT });
+  assert.equal(base45Decode(await real.frameText(0))[3], 0x02, 'and so does the real sender');
+  real.dispose();
+  const now = new ReceiverSession();
+  now.setPassphrase(PASSPHRASE);
+  const received = await now.ingestText(made.frames[0]);
+  assert.equal(received.sha256, contentHash, 'the content hash is the content hash, whichever version carried it');
+  assert.equal(received.legacyCheck, false);
+  assert.equal(received.fingerprint, 'f702bd830a60c09dcc29fc6b6631e9d13724114e575af49433269ea55dfe9a23', 'the check code covers the type and the length as well');
+  assert.notEqual(received.fingerprint, contentHash);
   receiver.dispose();
+  now.dispose();
 });
 
 test('a received item can be relayed unchanged under a new passphrase', async () => {
@@ -586,25 +622,329 @@ test('two transfers received back to back in one session', async () => {
   receiver.dispose();
 });
 
-test('too many transfers at once are refused politely', async () => {
+test('a full table makes room for a new transfer, unless every place is held by one that has begun', async () => {
   const session = await SenderSession.create({ kind: KIND.TEXT, bytes: utf8Encode('x'), passphrase: PASSPHRASE, version: 20, ecc: 'M' });
   const raw = base45Decode(await session.frameText(0));
-  const receiver = new ReceiverSession(); // no passphrase: every transfer just waits
-  const log = listen(receiver);
-  for (let i = 0; i < LIMITS.maxTransfers; i += 1) {
+  const forged = () => {
     const copy = raw.slice();
     copy.set(randomBytes(16), 5);
-    await receiver.ingestText(base45Encode(copy));
-  }
+    return base45Encode(copy);
+  };
+
+  // No passphrase: every transfer waits, and none has proved anything.
+  const receiver = new ReceiverSession();
+  const log = listen(receiver);
+  for (let i = 0; i < LIMITS.maxTransfers; i += 1) await receiver.ingestText(forged());
   assert.equal(receiver.snapshot().length, LIMITS.maxTransfers);
   assert.equal(log.of('passphrase-required').length >= 1, true);
-  const extra = raw.slice();
-  extra.set(randomBytes(16), 5);
-  await receiver.ingestText(base45Encode(extra));
+  // A seventh is not turned away as "busy": the oldest of those that proved nothing gives way.
+  const first = receiver.snapshot()[0].id;
+  await receiver.ingestText(forged());
+  assert.deepEqual(log.of('notice'), []);
   assert.equal(receiver.snapshot().length, LIMITS.maxTransfers);
-  assert.deepEqual(log.of('notice').map((e) => e.payload.code), ['busy']);
+  assert.notEqual(receiver.snapshot()[0].id, first);
+  assert.equal(log.of('forget').length, 1, 'and the page is told that one was forgotten');
   session.dispose();
   receiver.dispose();
+
+  // Once every place is held by a transfer that has begun, there is no room to make.
+  const busy = new ReceiverSession({ limits: { maxTransfers: 2 } });
+  busy.setPassphrase(PASSPHRASE);
+  const busyLog = listen(busy);
+  const a = await SenderSession.create({ kind: KIND.TEXT, bytes: randomBytes(700), passphrase: PASSPHRASE, version: 20, ecc: 'M' });
+  const b = await SenderSession.create({ kind: KIND.TEXT, bytes: randomBytes(700), passphrase: PASSPHRASE, version: 20, ecc: 'M' });
+  await feed(busy, a, 0);
+  await feed(busy, b, 0);
+  assert.ok(busy.snapshot().every((t) => t.authenticated));
+  await busy.ingestText(forged());
+  assert.deepEqual(busyLog.of('notice').map((e) => e.payload.code), ['busy']);
+  assert.equal(busy.snapshot().length, 2);
+  assert.equal(busy.snapshot()[0].receivedDataFrames, 0, 'and neither of them was touched');
+  a.dispose();
+  b.dispose();
+  busy.dispose();
+});
+
+test('forged frames under a transfer\'s own salt are reported once and do not keep its real frames out', async () => {
+  // Whoever photographs the sender's screen knows the salt, which is printed in every frame,
+  // and can show frames that carry it without being able to open them.
+  const bytes = randomBytes(700);
+  const session = await SenderSession.create({ kind: KIND.TEXT, bytes, passphrase: PASSPHRASE, version: 20, ecc: 'M' });
+  const real = base45Decode(await session.frameText(0));
+  const forged = (i) => {
+    const copy = real.slice();
+    copy[HEADER_LEN + i] ^= 0x5a;
+    return base45Encode(copy);
+  };
+  const receiver = new ReceiverSession();
+  receiver.setPassphrase(PASSPHRASE);
+  const log = listen(receiver);
+  const slots = [];
+  const take = receiver._takeDerivationSlot.bind(receiver);
+  receiver._takeDerivationSlot = () => {
+    slots.push(1);
+    return take();
+  };
+
+  // Three of them before any real frame: the passphrase is reported wrong, and only once.
+  for (let i = 0; i < LIMITS.rejectionThreshold; i += 1) assert.equal(await receiver.ingestText(forged(i)), null);
+  assert.equal(log.of('passphrase-rejected').length, 1);
+  assert.equal(receiver.snapshot()[0].state, TRANSFER_STATE.REJECTED);
+
+  // The key is kept, so nothing is derived again and the passphrase need not be typed again:
+  // the first real frame opens, the report is withdrawn, and the transfer arrives.
+  const [item] = await feedAll(receiver, session);
+  assert.deepEqual(item.bytes, bytes);
+  assert.equal(log.of('passphrase-accepted').length, 1, 'the wrong report is taken back');
+  assert.equal(log.of('passphrase-rejected').length, 1, 'and not made again');
+  assert.equal(slots.length, 1, 'one derivation for the whole of it');
+  assert.equal(log.of('error').length, 0);
+  session.dispose();
+  receiver.dispose();
+});
+
+test('keys are derived one at a time, whichever transfers ask', async () => {
+  let inFlight = 0;
+  let peak = 0;
+  const kdf = async (password, salt) => {
+    inFlight += 1;
+    peak = Math.max(peak, inFlight);
+    await sleep(20);
+    inFlight -= 1;
+    return deriveKeyBytes(password, salt);
+  };
+  const session = await SenderSession.create({ kind: KIND.TEXT, bytes: utf8Encode('x'), passphrase: PASSPHRASE, version: 20, ecc: 'M' });
+  const raw = base45Decode(await session.frameText(0));
+  const receiver = new ReceiverSession({ kdf });
+  receiver.setPassphrase(OTHER_PASSPHRASE); // wrong, so that nothing is delivered and every derivation is plain work
+  const forged = () => {
+    const copy = raw.slice();
+    copy.set(randomBytes(16), 5);
+    return base45Encode(copy);
+  };
+  // Six salts seen at once, with a passphrase typed: six derivations wanted, one at a time.
+  await Promise.all(Array.from({ length: LIMITS.maxTransfers }, () => receiver.ingestText(forged())));
+  assert.equal(receiver.snapshot().length, LIMITS.maxTransfers, 'all six were seen to');
+  assert.equal(peak, 1, 'never two blocks of 64 MiB at once');
+  session.dispose();
+  receiver.dispose();
+});
+
+test('a frame of the other passphrase form never costs a transfer its working key', async () => {
+  const bytes = randomBytes(1500);
+  const session = await SenderSession.create({ kind: KIND.TEXT, bytes, passphrase: PASSPHRASE, version: 10, ecc: 'M' });
+  const frame = await session.frameText(0);
+  /** The real frame with its key derivation number changed: it cannot open under any passphrase, but it asks for the other key. */
+  const flipped = (async () => {
+    const copy = base45Decode(frame);
+    copy[4] = KDF_IDS.ARGON2ID_V1;
+    return base45Encode(copy);
+  })();
+  /** The real frame, damaged: the key is derived for it, and it does not open. */
+  const damaged = (async () => {
+    const copy = base45Decode(frame);
+    copy[HEADER_LEN] ^= 0x5a;
+    return base45Encode(copy);
+  })();
+
+  // A budget of one, used up on the transfer's own key (by a frame that then failed, so the
+  // transfer has that key and has not yet been locked into its form). The other form asks
+  // for a key and is refused before anything of the transfer is touched.
+  const tight = new ReceiverSession({ limits: { maxDerivationsPerMinute: 1 } });
+  tight.setPassphrase(PASSPHRASE);
+  const tightLog = listen(tight);
+  assert.equal(await tight.ingestText(await damaged), null);
+  assert.deepEqual([...[...tight._transfers.values()][0].keys.keys()], [KDF_IDS.ARGON2ID_V2], 'the key for its own form is there');
+  assert.equal(await tight.ingestText(await flipped), null);
+  assert.deepEqual([...[...tight._transfers.values()][0].keys.keys()], [KDF_IDS.ARGON2ID_V2], 'and still the only one');
+  assert.deepEqual(tightLog.of('notice').map((e) => e.payload.code), ['derivation-throttled']);
+  // The real frame opens with the key that was derived once, and the transfer arrives.
+  const [item] = await feedAll(tight, session);
+  assert.deepEqual(item.bytes, bytes);
+  assert.equal(tightLog.of('error').length, 0);
+  assert.equal(tightLog.of('passphrase-rejected').length, 0);
+  tight.dispose();
+
+  // Once a transfer has begun, a frame of the other form is not even read.
+  const locked = new ReceiverSession();
+  locked.setPassphrase(PASSPHRASE);
+  const lockedLog = listen(locked);
+  await feed(locked, session, 0);
+  for (let i = 0; i < 5; i += 1) assert.equal(await locked.ingestText(await flipped), null);
+  assert.deepEqual([...[...locked._transfers.values()][0].keys.keys()], [KDF_IDS.ARGON2ID_V2], 'no second key was ever made');
+  assert.deepEqual(lockedLog.of('notice'), []);
+  assert.equal(lockedLog.of('passphrase-rejected').length, 0);
+  assert.equal((await feedAll(locked, session))[0].bytes.length, bytes.length);
+  locked.dispose();
+  session.dispose();
+});
+
+test('a transfer that lies about its length ends as a failed one, never as a stuck one', async () => {
+  const room = frameCapacity(20, 'M').plaintextBytes;
+  const capacity = frameCapacity(20, 'M');
+  const salt = randomBytes(16);
+  const key = await importAesKey(await deriveKeyBytes(passwordBytes(PASSPHRASE), salt), 'encrypt');
+  const ivPrefix = await deriveIvPrefix(salt);
+  const nonceMask = await deriveNonceMask(key, ivPrefix);
+  /** Frames made with the right key, saying whatever the test likes: a sender that knows the passphrase, and means no good. */
+  const sealed = async (plaintexts) => {
+    const frames = [];
+    for (const [index, plain] of plaintexts.entries()) {
+      const nonce = nonceForIndex(index, nonceMask);
+      const header = buildHeader(salt, nonce);
+      frames.push(base45Encode(buildFrame(header, await seal(key, buildIv(ivPrefix, nonce), header, plain), capacity.frameBytes)));
+    }
+    return frames;
+  };
+  const manifestOf = (size, lead) => encodeManifest({ count: 2, kind: KIND.TEXT, nameBytes: new Uint8Array(0), size, hash: randomBytes(32), lead, plaintextLength: room });
+  const dataOf = (length) => encodeData({ index: 1, count: 2, chunk: randomBytes(length), plaintextLength: room });
+
+  for (const [label, manifest, data] of [
+    ['chunks longer than the manifest says', manifestOf(1, new Uint8Array(1)), dataOf(2)],
+    ['chunks shorter than the manifest says', manifestOf(5, new Uint8Array(1)), dataOf(2)],
+  ]) {
+    const receiver = new ReceiverSession();
+    receiver.setPassphrase(PASSPHRASE);
+    const log = listen(receiver);
+    const frames = await sealed([manifest, data]);
+    // Neither frame throws at the page, and the transfer is over afterwards.
+    assert.equal(await receiver.ingestText(frames[0]), null, label);
+    assert.equal(await receiver.ingestText(frames[1]), null, label);
+    assert.deepEqual(log.of('error').map((e) => e.payload.code), ['size-mismatch'], label);
+    assert.equal(receiver.snapshot()[0].state, TRANSFER_STATE.FAILED, label);
+    assert.deepEqual(log.of('complete'), [], label);
+    assert.equal(await receiver.ingestText(frames[0]), null, `${label}: a failed transfer stays failed`);
+    assert.equal(log.of('error').length, 1);
+    // The table is not stuck: the next transfer is received as usual.
+    const good = await SenderSession.create({ kind: KIND.TEXT, bytes: utf8Encode('after the bad one'), passphrase: PASSPHRASE, version: 20, ecc: 'M' });
+    const [item] = await feedAll(receiver, good);
+    assert.equal(utf8Decode(item.bytes), 'after the bad one', label);
+    good.dispose();
+    receiver.dispose();
+  }
+});
+
+test('lock() forgets what has not arrived, keys and chunks with it, and keeps what has', async () => {
+  const bytes = randomBytes(3000);
+  const session = await SenderSession.create({ kind: KIND.TEXT, bytes, passphrase: PASSPHRASE, version: 15, ecc: 'M' });
+  const receiver = new ReceiverSession();
+  receiver.setPassphrase(PASSPHRASE);
+  const log = listen(receiver);
+  await feed(receiver, session, 2);
+  const transfer = [...receiver._transfers.values()][0];
+  const chunk = [...transfer.chunks.values()][0];
+  assert.ok(chunk.some((b) => b !== 0));
+  assert.equal(transfer.keys.size, 1);
+  assert.equal(receiver.pending().length, 1);
+
+  // Leaving the receiving page: the transfer is gone, its chunk zeroed, its key let go.
+  receiver.lock();
+  assert.deepEqual(receiver.pending(), []);
+  assert.deepEqual(receiver.snapshot(), []);
+  assert.deepEqual([...chunk], new Array(chunk.length).fill(0), 'the decrypted chunk is zeroed');
+  assert.equal(transfer.keys.size, 0);
+  assert.equal(transfer.dropped, true);
+  assert.equal(log.of('forget').length, 1);
+  assert.equal(log.of('complete').length, 0);
+
+  // Whatever comes now is a transfer that starts from nothing, not the rest of the old one.
+  receiver.setPassphrase(PASSPHRASE);
+  await feed(receiver, session, 3);
+  assert.equal(receiver.snapshot().length, 1);
+  assert.equal(receiver.snapshot()[0].hasManifest, false);
+  assert.equal(receiver.snapshot()[0].receivedDataFrames, 1, 'only the frame that came after the lock');
+  const [item] = await feedAll(receiver, session);
+  assert.deepEqual(item.bytes, bytes);
+
+  // What has arrived stays: its frames, shown again, are recognised and not delivered twice.
+  receiver.lock();
+  assert.equal(receiver.snapshot().length, 1);
+  assert.equal(await feed(receiver, session, 0), null);
+  assert.equal(log.of('complete').length, 1);
+  session.dispose();
+  receiver.dispose();
+});
+
+test('a transfer that no frame comes for is forgotten, the sooner the less it has proved', async () => {
+  let now = 1_000_000;
+  const receiver = new ReceiverSession({ now: () => now });
+  const log = listen(receiver);
+  const session = await SenderSession.create({ kind: KIND.TEXT, bytes: utf8Encode('x'), passphrase: PASSPHRASE, version: 20, ecc: 'M' });
+  const raw = base45Decode(await session.frameText(0));
+  /** Another frame of the same forged transfer: the salt stays, a byte of the body changes so that it is not the same QR text twice. */
+  const salt = randomBytes(16);
+  const forged = (i) => {
+    const copy = raw.slice();
+    copy.set(salt, 5);
+    copy[HEADER_LEN] ^= i;
+    return base45Encode(copy);
+  };
+
+  // Waiting for a passphrase, it has proved nothing: two minutes and it is gone.
+  await receiver.ingestText(forged(1));
+  assert.equal(receiver.pending().length, 1);
+  now += LIMITS.unprovenIdleMs - 1;
+  await receiver.ingestText(forged(2));
+  assert.equal(receiver.pending().length, 1, 'a frame of it keeps it alive');
+  now += LIMITS.unprovenIdleMs - 1;
+  assert.equal(receiver.pending().length, 1, 'counted from that frame');
+  now += 2;
+  assert.equal(receiver.pending().length, 0, 'two minutes without one');
+  assert.equal(log.of('forget').length, 1);
+
+  // One that has begun, with a key and chunks to its name, lasts a quarter of an hour.
+  now += 1000;
+  const long = await SenderSession.create({ kind: KIND.TEXT, bytes: randomBytes(700), passphrase: PASSPHRASE, version: 20, ecc: 'M' });
+  receiver.setPassphrase(PASSPHRASE);
+  await feed(receiver, long, 1);
+  assert.equal(receiver.pending().length, 1);
+  now += LIMITS.transferIdleMs - 1;
+  assert.equal(receiver.pending().length, 1);
+  now += 2;
+  assert.equal(receiver.pending().length, 0, 'fifteen minutes without one');
+  assert.equal(log.of('forget').length, 2);
+  session.dispose();
+  long.dispose();
+  receiver.dispose();
+});
+
+test('the check code covers the name, the type and the length, so none of them can be changed behind it', async () => {
+  const bytes = randomBytes(3000);
+  const name = '工资单.pdf';
+  const session = await SenderSession.create({ kind: KIND.FILE, name, bytes, passphrase: PASSPHRASE, version: 20, ecc: 'M' });
+  const receiver = new ReceiverSession();
+  receiver.setPassphrase(PASSPHRASE);
+  const [item] = await feedAll(receiver, session);
+  assert.equal(item.fingerprint, session.checkHex, 'the receiver asks for the code the sender shows');
+  assert.equal(item.sha256, session.hashHex, 'and keeps the content hash of its own');
+  assert.equal(item.legacyCheck, false);
+  receiver.dispose();
+
+  // The same content as a text, under another name, or with another byte to it: the same
+  // content hash, and another check code. Each would fail the comparison with the sender.
+  const same = { bytes, passphrase: PASSPHRASE, version: 20, ecc: 'M' };
+  const asText = await SenderSession.create({ ...same, kind: KIND.TEXT });
+  const renamed = await SenderSession.create({ ...same, kind: KIND.FILE, name: '发票.pdf' });
+  const longer = await SenderSession.create({ ...same, kind: KIND.FILE, name, bytes: randomBytes(3001) });
+  for (const other of [asText, renamed, longer]) {
+    assert.equal(other.checkHex === session.checkHex, false);
+    assert.equal(other.checkHex.length, 64);
+  }
+  assert.notEqual(renamed.checkHex, asText.checkHex);
+  assert.equal(longer.hashHex === session.hashHex, false);
+
+  // The same file sent again, with or without a passphrase, at another QR size, is the same
+  // transfer as far as the check code is concerned: a relay shows what the first hop showed.
+  const relayed = await SenderSession.create({ kind: KIND.FILE, name: utf8Decode(session.nameBytes), bytes, passphrase: OTHER_PASSPHRASE, version: 15, ecc: 'M' });
+  const clear = await SenderSession.create({ kind: KIND.FILE, name, bytes, version: 20, ecc: 'M', allowUnencrypted: true });
+  assert.equal(relayed.checkHex, session.checkHex);
+  assert.equal(clear.checkHex, session.checkHex);
+  const reader = new ReceiverSession();
+  const [plain] = await feedAll(reader, clear);
+  assert.equal(plain.fingerprint, session.checkHex, 'an unencrypted transfer is asked for the same code');
+  assert.equal(plain.encrypted, false);
+  for (const other of [session, asText, renamed, longer, relayed, clear]) other.dispose();
+  reader.dispose();
 });
 
 test('stray QR codes cannot trigger endless key derivations', async () => {
@@ -995,46 +1335,57 @@ test('a whole unencrypted frame, built from the specification alone, is received
   // The vector of the security documentation: nothing in it but the layout.
   const salt = Buffer.from('000102030405060708090a0b0c0d0e0f', 'hex');
   const content = Buffer.from('interop test vector', 'utf8');
+  const contentHash = '893172dfdcad692fac4bece098717fc451d4da2e054b694bc8e64f0c67361336';
 
-  // The header: magic, version, no key, salt, and the nonce of frame 0, which is the index 0.
-  const header = Buffer.concat([Buffer.from([0x51, 0x54, 0x58, 0x01, 0x00]), salt, Buffer.alloc(4)]);
-  // The plaintext of the manifest frame, in a version 10 / M frame of 207 bytes, padded with zeros.
-  const plain = Buffer.alloc(207 - 25);
-  plain.writeUInt16BE(1, 2); // one frame
-  plain[5] = 1; // text
-  plain.writeBigUInt64BE(BigInt(content.length), 7);
-  plain[15] = 1; // SHA-256
-  plain[16] = 32;
-  createHash('sha256').update(content).digest().copy(plain, 17);
-  plain.writeUInt16BE(content.length, 49);
-  content.copy(plain, 51);
-  const frame = Buffer.concat([header, plain]);
+  /** The header (magic, `version`, no key, salt, the nonce of frame 0 which is the index 0) and the manifest's plaintext, padded with zeros. */
+  const build = (version) => {
+    const header = Buffer.concat([Buffer.from([0x51, 0x54, 0x58, version, 0x00]), salt, Buffer.alloc(4)]);
+    const plain = Buffer.alloc(207 - 25);
+    plain.writeUInt16BE(1, 2); // one frame
+    plain[5] = 1; // text
+    plain.writeBigUInt64BE(BigInt(content.length), 7);
+    plain[15] = 1; // SHA-256
+    plain[16] = 32;
+    createHash('sha256').update(content).digest().copy(plain, 17);
+    plain.writeUInt16BE(content.length, 49);
+    content.copy(plain, 51);
+    return Buffer.concat([header, plain]);
+  };
+
   // Pinned: the frame byte for byte, by its checksum, so that another implementation can be held to it.
+  const frame = build(1);
   assert.equal(frame.length, 207);
   assert.equal(createHash('sha256').update(frame).digest('hex'), '262e6f2cadd684c7e19cd67956905ea30b9c595cd9416856cb35dfe6577adeee');
   assert.equal(frame.subarray(HEADER_LEN + 51).toString('utf8').replace(/\0+$/, ''), 'interop test vector');
+  const current = build(2);
+  assert.equal(createHash('sha256').update(current).digest('hex'), '58936e5f51aa3e6f512c3938e3c071f64e86572892aebcf3ccb3d75bc6ab71f5');
 
-  // The other test sender builds the same frame, and a receiver with no passphrase takes it.
-  const { frames } = await manualFrames({ bytes: new Uint8Array(content), version: 10, ecc: 'M', kdfId: KDF_IDS.NONE });
-  assert.equal(frames[0], base45Encode(new Uint8Array(frame)));
-  const receiver = new ReceiverSession();
-  const log = listen(receiver);
-  const item = await receiver.ingestText(frames[0]);
-  assert.equal(utf8Decode(item.bytes), 'interop test vector');
-  assert.equal(item.sha256, '893172dfdcad692fac4bece098717fc451d4da2e054b694bc8e64f0c67361336');
-  assert.equal(item.encrypted, false);
-  assert.deepEqual(log.of('error'), []);
-  receiver.dispose();
+  // The other test sender builds the same frames, and a receiver with no passphrase takes them.
+  for (const [protocolVersion, expected] of [[1, frame], [2, current]]) {
+    const { frames } = await manualFrames({ bytes: new Uint8Array(content), version: 10, ecc: 'M', kdfId: KDF_IDS.NONE, protocolVersion });
+    assert.equal(frames[0], base45Encode(new Uint8Array(expected)), `version ${protocolVersion}`);
+    const receiver = new ReceiverSession();
+    const log = listen(receiver);
+    const item = await receiver.ingestText(frames[0]);
+    assert.equal(utf8Decode(item.bytes), 'interop test vector');
+    assert.equal(item.sha256, contentHash);
+    assert.equal(item.encrypted, false);
+    assert.equal(item.legacyCheck, protocolVersion === 1);
+    assert.equal(item.fingerprint, protocolVersion === 1 ? contentHash : 'f702bd830a60c09dcc29fc6b6631e9d13724114e575af49433269ea55dfe9a23');
+    assert.deepEqual(log.of('error'), []);
+    receiver.dispose();
+  }
 
   // The same content, encrypted under the same salt: a different frame, with the same content hash.
   const sealed = await manualFrames({ bytes: new Uint8Array(content), passphrase: PASSPHRASE, version: 10, ecc: 'M' });
   assert.equal(sealed.frames.length, 1);
   const sealedRaw = base45Decode(sealed.frames[0]);
+  assert.equal(sealedRaw[3], 0x02, 'an encrypted frame goes out as version 2 as well');
   assert.equal(sealedRaw[4], KDF_ID);
   assert.equal(sealedRaw.length, frame.length);
   assert.deepEqual([...sealedRaw.subarray(5, 21)], [...salt]);
-  assert.equal(sealed.hashHex, item.sha256);
-  assert.notDeepEqual(sealedRaw.subarray(HEADER_LEN), plain.subarray(0, plain.length));
+  assert.equal(sealed.hashHex, contentHash);
+  assert.notDeepEqual(sealedRaw.subarray(HEADER_LEN), current.subarray(HEADER_LEN));
 });
 
 test('sender session is single-use after dispose', async () => {
@@ -1052,7 +1403,7 @@ test('receiver rejects what the frame parser flags as a different protocol', asy
   const receiver = new ReceiverSession();
   receiver.setPassphrase(PASSPHRASE);
   const log = listen(receiver);
-  for (const [offset, value] of [[3, 0x02], [4, 0x03]]) {
+  for (const [offset, value] of [[3, 0x03], [4, 0x03]]) {
     const copy = raw.slice();
     copy[offset] = value;
     await receiver.ingestText(base45Encode(copy));

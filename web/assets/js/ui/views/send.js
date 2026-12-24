@@ -6,6 +6,13 @@
  * default: nothing is encrypted, no one has to type anything on the receiving
  * side, and anyone who photographs the codes can read them. The page says so
  * wherever the choice is made and wherever such a transfer is shown.
+ *
+ * Starting a transfer takes a moment, the key derivation above all, and a
+ * file takes a moment to read. During that moment the form is locked, the
+ * page counts as busy, and everything the transfer is built from has been
+ * taken down beforehand. Leaving the page meanwhile cancels the lot: a
+ * transfer that completes late is thrown away, not shown, and never touches
+ * the page it left.
  */
 
 import { sha256 } from '../../protocol/cipher.js';
@@ -16,7 +23,7 @@ import { SenderSession } from '../../protocol/sender.js';
 import { CapacityError, MIN_CHUNK_BYTES, frameCapacity, planTransfer, presetById } from '../../qr/capacity.js';
 import { bytesToHex, utf8Encode, wipe } from '../../util/bytes.js';
 import { button, clear, h, icon, setText } from '../dom.js';
-import { fingerprintParts, formatBytes, formatDuration } from '../format.js';
+import { formatBytes, formatDuration } from '../format.js';
 import { t } from '../i18n.js';
 import { ECC_OPTIONS, INTERVAL_OPTIONS, PROTECTION_OPTIONS, SIZE_OPTIONS, optionSelect } from '../options.js';
 import { createPassphraseField } from '../passphrase-field.js';
@@ -41,9 +48,13 @@ export function createSendView(app, params = {}) {
   let mode = restore?.mode === 'file' ? 'file' : isRelay ? (relayEntry.kind === KIND.FILE ? 'file' : 'text') : 'text';
   let picked = null; // { name, bytes, sha256Hex }
   let pickedIssue = null;
+  /** Reads of files started so far: a read that is not the latest is thrown away when it ends. */
   let readToken = 0;
+  /** Files being read at the moment. */
+  let reading = 0;
   let busy = false;
-  let handover = false;
+  /** False once the view has been left: nothing that was started here may go on to touch the page. */
+  let alive = true;
   // No passphrase unless asked for. The choice lasts as long as the page is open, like the other settings.
   let protection = restore?.protection ?? (app.settings.protection === 'passphrase' ? 'passphrase' : 'none');
 
@@ -126,6 +137,7 @@ export function createSendView(app, params = {}) {
     app.settings.intervalMs = Number(value);
     refresh();
   }, { label: t('opt.interval.label') });
+  const optionSelects = [sizeSelect, eccSelect, intervalSelect];
 
   const summary = h('dl', { class: 'summary', hidden: true });
   const startButton = button(t('send.start'), { variant: 'primary', size: 'lg', iconName: 'send', block: true, disabled: true });
@@ -162,7 +174,7 @@ export function createSendView(app, params = {}) {
   }
 
   function setMode(next) {
-    if (isRelay || busy || mode === next) return;
+    if (isRelay || busy || reading > 0 || mode === next) return;
     mode = next;
     renderSegment();
     renderSource();
@@ -187,6 +199,13 @@ export function createSendView(app, params = {}) {
     if (protection === 'passphrase') passphrase.focus();
   }
 
+  /** Nothing on the form can be changed while a transfer is being prepared or a file read. */
+  function setLocked(locked) {
+    for (const control of [segText, segFile, ...protectionButtons, ...optionSelects]) control.disabled = locked;
+    passphrase.setDisabled(locked);
+    textArea.disabled = locked;
+  }
+
   function renderSource() {
     clear(sourcePanel);
     if (isRelay) return;
@@ -207,20 +226,26 @@ export function createSendView(app, params = {}) {
     clear(fileSummary);
     if (!picked) return;
     fileSummary.hidden = false;
-    const { head, tail } = fingerprintParts(picked.sha256Hex);
     fileSummary.append(
       h('div', { class: 'item__icon' }, icon('file', 22)),
       h(
         'div',
         { class: 'stack', style: { gap: '4px' } },
         h('div', { class: 'file-summary__name', style: { wordBreak: 'break-all' } }, picked.name),
-        h('div', { class: 'file-summary__meta' }, t('send.file.summaryMeta', { size: formatBytes(picked.bytes.length), head, tail })),
+        h('div', { class: 'file-summary__meta' }, t('send.file.summaryMeta', { size: formatBytes(picked.bytes.length) })),
         h('div', null, button(t('send.file.change'), { size: 'sm', variant: 'ghost', onClick: () => fileInput.click() })),
       ),
     );
   }
 
+  /**
+   * Reads a file into memory. The page is held while it is read, and a read
+   * that is no longer the latest, or that ends after the view was left, is
+   * wiped and never shown.
+   * @param {File} file
+   */
   async function pickFile(file) {
+    if (!alive || busy) return;
     readToken += 1;
     const token = readToken;
     if (!file) return;
@@ -234,24 +259,32 @@ export function createSendView(app, params = {}) {
       refresh();
       return;
     }
+    const release = app.hold();
+    reading += 1;
+    refresh();
+    let bytes = null;
+    let sha256Hex = null;
     try {
-      const buffer = await file.arrayBuffer();
-      const bytes = new Uint8Array(buffer);
-      const sha256Hex = bytesToHex(await sha256(bytes));
-      if (token !== readToken) {
-        wipe(bytes);
-        return;
-      }
+      bytes = new Uint8Array(await file.arrayBuffer());
+      sha256Hex = bytesToHex(await sha256(bytes));
+      if (token !== readToken || !alive) return;
       picked = { name: file.name, bytes, sha256Hex };
       pickedIssue = null;
+      bytes = null; // the page owns them now
     } catch {
-      if (token === readToken) {
+      if (token === readToken && alive) {
         pickedIssue = t('send.file.unreadable');
         picked = null;
       }
+    } finally {
+      if (bytes) wipe(bytes);
+      reading -= 1;
+      release();
+      if (alive) {
+        renderSource();
+        refresh();
+      }
     }
-    renderSource();
-    refresh();
   }
 
   fileInput.addEventListener('change', () => {
@@ -259,11 +292,13 @@ export function createSendView(app, params = {}) {
     fileInput.value = '';
     void pickFile(file);
   });
-  dropzone.addEventListener('click', () => fileInput.click());
+  dropzone.addEventListener('click', () => {
+    if (!busy) fileInput.click();
+  });
   dropzone.addEventListener('keydown', (event) => {
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
-      fileInput.click();
+      if (!busy) fileInput.click();
     }
   });
   for (const type of ['dragenter', 'dragover']) {
@@ -309,9 +344,9 @@ export function createSendView(app, params = {}) {
     // Without a tag to carry, each frame has that much more room.
     const capacity = frameCapacity(presetById(app.settings.qrSize).version, app.settings.ecc, { encrypted: protection === 'passphrase' });
     const maxNameBytes = capacity.plaintextBytes - manifestPlaintextLength(0, 0) - MIN_CHUNK_BYTES;
-    const nameBytes = content.kind === KIND.FILE ? encodeName(content.name, maxNameBytes).length : 0;
+    const nameBytes = content.kind === KIND.FILE ? encodeName(content.name, maxNameBytes) : new Uint8Array(0);
     try {
-      return { capacity, plan: planTransfer(content.bytes.length, capacity, nameBytes) };
+      return { capacity, plan: planTransfer(content.bytes.length, capacity, nameBytes.length) };
     } catch (error) {
       if (!(error instanceof CapacityError)) throw error;
       return {
@@ -333,16 +368,13 @@ export function createSendView(app, params = {}) {
       [t('send.summary.qr'), t('send.summary.qrValue', { modules: capacity.modules, ecc: capacity.ecc })],
       [t('send.summary.round'), formatDuration(plan.count * intervalMs)],
     ];
-    if (content.kind === KIND.FILE && content.sha256Hex) {
-      const { head, tail } = fingerprintParts(content.sha256Hex);
-      cells.push([t('word.fingerprint'), `${head} ···· ${tail}`]);
-    }
     for (const [term, detail] of cells) {
       summary.append(h('div', null, h('dt', { class: 'summary__dt' }, term), h('dd', { class: 'summary__dd mono' }, detail)));
     }
   }
 
   function refresh() {
+    if (!alive) return;
     const content = currentContent();
     const result = assess(content);
     if (!isRelay && mode === 'text') {
@@ -357,68 +389,105 @@ export function createSendView(app, params = {}) {
     }
     // Without a passphrase there is nothing to wait for. With one, a weak
     // passphrase does not block the transfer either: it only asks for confirmation.
-    startButton.disabled = busy || !content || !result.plan || (protection === 'passphrase' && !passphrase.value);
+    startButton.disabled = busy || reading > 0 || !content || !result.plan || (protection === 'passphrase' && !passphrase.value);
     app.setViewDirty(!isRelay && Boolean(content));
   }
 
   async function start() {
-    if (busy || startButton.disabled) return;
+    if (!alive || busy || reading > 0 || startButton.disabled) return;
     const content = currentContent();
     if (!content) return;
     const encrypted = protection === 'passphrase';
+    // Everything the transfer is built from is taken down now, before the
+    // first wait: the passphrase as typed and in its canonical form, its
+    // strength, and the QR settings.
     const code = passphrase.value;
-    if (encrypted) {
-      // A weak passphrase is allowed, but only once the operator has been told what it means.
-      const strength = passphrase.strength;
-      if (!strength.acceptable) {
-        busy = true;
-        startButton.disabled = true;
+    const passphraseText = encrypted ? passphrase.raw : null;
+    const strength = passphrase.strength;
+    const version = presetById(app.settings.qrSize).version;
+    const ecc = app.settings.ecc;
+
+    busy = true;
+    const release = app.hold();
+    setLocked(true);
+    startButton.disabled = true;
+    renderPreparing();
+    try {
+      if (encrypted && !strength.acceptable) {
+        // A weak passphrase is allowed, but only once the operator has been told what it means.
         const proceed = await app.confirm({
           title: t('send.weak.title'),
           message: t('send.weak.message', { bits: Math.round(strength.bits) }),
           confirmLabel: t('send.weak.confirm'),
           danger: true,
         });
-        busy = false;
-        refresh();
+        if (!alive) return;
         if (!proceed) {
           passphrase.focus();
           return;
         }
       }
-    }
-    busy = true;
-    startButton.disabled = true;
-    clear(startButton);
-    startButton.append(icon('send', 18), encrypted ? t('send.preparing.encrypted') : t('send.preparing.plain'));
-    try {
-      const contentFields = { kind: content.kind, name: content.name, bytes: content.bytes, version: presetById(app.settings.qrSize).version, ecc: app.settings.ecc };
-      const session = encrypted
-        ? await SenderSession.create({
-            ...contentFields,
-            passphrase: code,
-            // A weak passphrase has been confirmed above, if there was one.
-            allowWeakPassphrase: true,
-          })
-        : // No passphrase was chosen, which the page says plainly. Nothing is encrypted.
-          await SenderSession.create({ ...contentFields, allowUnencrypted: true });
+      // The session gets a copy of its own. Nothing on this page can wipe it
+      // from under the transfer, not even this view going away.
+      const bytes = content.bytes.slice();
+      let session = null;
+      try {
+        session = encrypted
+          ? await SenderSession.create({
+              kind: content.kind,
+              name: content.name,
+              bytes,
+              passphrase: code,
+              version,
+              ecc,
+              // A weak passphrase has been confirmed above, if there was one.
+              allowWeakPassphrase: true,
+            })
+          : // No passphrase was chosen, which the page says plainly. Nothing is encrypted.
+            await SenderSession.create({ kind: content.kind, name: content.name, bytes, version, ecc, allowUnencrypted: true });
+      } catch (error) {
+        wipe(bytes);
+        throw error;
+      }
+      if (!alive) {
+        // The page was left while the transfer was being prepared: it is not shown.
+        session.dispose();
+        wipe(bytes);
+        return;
+      }
       // The session now reads these bytes on the stage view, which wipes them when it ends.
-      handover = true;
       app.navigate('send-stage', {
         session,
         // Shown as it was typed, with its dashes if it has any: the receiver may type it either way.
-        passphraseText: encrypted ? passphrase.raw : null,
+        passphraseText,
         pinId: relayEntry ? relayEntry.id : null,
-        bytesToWipe: relayEntry ? null : content.bytes,
+        bytesToWipe: bytes,
       });
     } catch (error) {
-      clear(startButton);
-      startButton.append(icon('send', 18), t('send.start'));
-      startButton.disabled = false;
-      busy = false;
+      if (!alive) return;
       setText(sourceIssue, error instanceof Error && error.message ? t('send.fail.reason', { reason: error.message }) : t('send.fail.generic'));
       app.toast(t('send.fail.toast'), 'danger');
+    } finally {
+      busy = false;
+      release();
+      if (alive) {
+        setLocked(false);
+        renderReady();
+        refresh();
+      }
     }
+  }
+
+  /** The start button, saying that the transfer is being prepared. */
+  function renderPreparing() {
+    clear(startButton);
+    startButton.append(icon('send', 18), protection === 'passphrase' ? t('send.preparing.encrypted') : t('send.preparing.plain'));
+  }
+
+  /** The start button, ready for a transfer. */
+  function renderReady() {
+    clear(startButton);
+    startButton.append(icon('send', 18), t('send.start'));
   }
 
   renderSegment();
@@ -431,12 +500,13 @@ export function createSendView(app, params = {}) {
     element,
     /** What a language switch needs to rebuild this view with the same content. */
     snapshot() {
-      if (isRelay || busy) return null;
+      if (isRelay || busy || reading > 0) return null;
       return { text: textArea.value, mode, protection };
     },
     /** A protection choice made in the settings dialog shows here too, so that what this page
      *  shows is always what will be sent. */
     onSettingsClosed() {
+      if (!alive) return;
       const next = app.settings.protection === 'passphrase' ? 'passphrase' : 'none';
       if (next === protection || busy) return;
       protection = next;
@@ -444,9 +514,13 @@ export function createSendView(app, params = {}) {
       refresh();
     },
     unmount() {
+      alive = false;
+      // A read in progress ends here: its bytes are wiped when they arrive.
+      readToken += 1;
       offMask();
       if (picked) {
-        if (!handover) wipe(picked.bytes);
+        // A transfer that has started works from a copy of its own; these bytes are this page's.
+        wipe(picked.bytes);
         picked = null;
       }
       app.staging.unpin(relayEntry?.id);

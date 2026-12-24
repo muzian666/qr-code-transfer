@@ -37,9 +37,12 @@ export class StagingStore {
    * Takes ownership of `bytes`. The caller must not keep or wipe them.
    * `encrypted` says whether a passphrase protected what arrived: false means
    * the frames were in the clear, and anyone could have made them.
+   * `fingerprint` is what the check code is read from on the sending screen;
+   * `legacyCheck` says the sender was on protocol version 1 and showed the
+   * plain content hash.
    * Returns the stored entry.
    */
-  add({ kind, name, bytes, sha256, verified = false, encrypted = true }) {
+  add({ kind, name, bytes, sha256, fingerprint = sha256, legacyCheck = false, verified = false, encrypted = true }) {
     if (this._items.size >= this._limits.maxItems || this.totalBytes() + bytes.length > this._limits.maxBytes) {
       throw new StagingFullError();
     }
@@ -50,6 +53,8 @@ export class StagingStore {
       bytes,
       size: bytes.length,
       sha256,
+      fingerprint,
+      legacyCheck,
       verified,
       encrypted,
       addedAt: this._now(),

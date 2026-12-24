@@ -2,6 +2,10 @@
  * A received text, masked by default. While masked, the plaintext is not in
  * the DOM at all: it is decoded only when the user asks to see it, and the
  * textarea is emptied again when it is hidden or the window loses focus.
+ *
+ * The bytes are asked for every time they are shown or copied, never kept
+ * from one time to the next: the item they belong to may have been deleted
+ * and zeroed in between.
  */
 
 import { utf8Decode } from '../util/bytes.js';
@@ -11,8 +15,12 @@ import { t } from './i18n.js';
 
 const MASK = '••••••••••••••••';
 
-/** Returns { element, mask, toggle, isRevealed }. */
-export function createTextSecret({ bytes, onCopied, onDecodeError } = {}) {
+/**
+ * Returns { element, mask, toggle, isRevealed }.
+ * @param {{ bytes: Uint8Array | (() => Uint8Array | null), onCopied?: (ok: boolean) => void, onDecodeError?: () => void, onGone?: () => void }} options
+ *   `bytes` is the content, or a function that returns it and null once the item is gone
+ */
+export function createTextSecret({ bytes, onCopied, onDecodeError, onGone } = {}) {
   let revealed = false;
   const body = h('div');
   const toggleButton = button(t('act.show'), { size: 'sm', iconName: 'eye' });
@@ -22,9 +30,13 @@ export function createTextSecret({ bytes, onCopied, onDecodeError } = {}) {
 
   const element = h('div', { class: 'secret' }, body, actions);
 
+  const read = () => (typeof bytes === 'function' ? bytes() : bytes);
+
   function decode() {
+    const data = read();
+    if (!data) return null;
     try {
-      return utf8Decode(bytes);
+      return utf8Decode(data);
     } catch {
       return null;
     }
@@ -34,6 +46,11 @@ export function createTextSecret({ bytes, onCopied, onDecodeError } = {}) {
     clear(body);
     clear(toggleButton);
     if (revealed) {
+      if (!read()) {
+        // The item is gone; whoever placed this asks for it to be taken away.
+        onGone?.();
+        return;
+      }
       const text = decode();
       if (text === null) {
         body.append(h('p', { class: 'field-issue' }, t('secret.invalid')));
@@ -51,12 +68,20 @@ export function createTextSecret({ bytes, onCopied, onDecodeError } = {}) {
   }
 
   toggleButton.addEventListener('click', () => {
+    if (!read()) {
+      onGone?.();
+      return;
+    }
     revealed = !revealed;
     render();
     if (revealed) body.querySelector('textarea')?.focus();
   });
 
   copyButton.addEventListener('click', async () => {
+    if (!read()) {
+      onGone?.();
+      return;
+    }
     const text = decode();
     if (text === null) {
       onDecodeError?.();

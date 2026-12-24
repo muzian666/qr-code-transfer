@@ -652,6 +652,23 @@ export function createCameraStream({ width = 640, height = 480 } = {}) {
   return stream;
 }
 
+/**
+ * An image file as far as its header goes: a PNG whose header says `width` ×
+ * `height`, which is all the page needs to judge it before decoding. What
+ * `createImageBitmap` makes of it is set by the test (see environment.imageBitmaps).
+ * @param {{ name?: string, type?: string, width?: number, height?: number, bytes?: number }} [options]
+ */
+export function imageFile({ name = 'picture.png', type = 'image/png', width = 640, height = 480, bytes = 0 } = {}) {
+  const head = new Uint8Array(33);
+  head.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const view = new DataView(head.buffer);
+  view.setUint32(8, 13);
+  head.set([0x49, 0x48, 0x44, 0x52], 12);
+  view.setUint32(16, width);
+  view.setUint32(20, height);
+  return new File([head, new Uint8Array(bytes)], name, { type });
+}
+
 // ----- document and window ------------------------------------------------------
 
 export class StandInDocument extends StandInNode {
@@ -809,10 +826,22 @@ const REAL = {
  */
 export function installStandIns() {
   const window = new StandInWindow();
-  const replaced = ['window', 'document', 'Node', 'ImageData', 'navigator', 'createImageBitmap', 'BarcodeDetector'].map((name) => [
-    name,
-    Object.getOwnPropertyDescriptor(globalThis, name),
-  ]);
+  // The timers are among what is put in place, so they are among what is put back: a page that
+  // goes on scheduling after its environment is disposed must not do so through functions that
+  // add to a set nobody will clear again.
+  const replaced = [
+    'window',
+    'document',
+    'Node',
+    'ImageData',
+    'navigator',
+    'createImageBitmap',
+    'BarcodeDetector',
+    'setInterval',
+    'clearInterval',
+    'setTimeout',
+    'clearTimeout',
+  ].map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]);
   const environment = {
     window,
     document: window.document,
@@ -821,6 +850,8 @@ export function installStandIns() {
     revoked: [],
     imageBitmaps: new Map(),
     timers: new Set(),
+    /** What must stop before the page's globals go away, last registered first. */
+    teardown: [],
   };
   const track = (start, stop) => ({
     start(...args) {
@@ -881,7 +912,13 @@ export function installStandIns() {
     configurable: true,
   });
 
+  /** Registers what must stop when the environment is disposed, such as the page that runs in it. */
+  environment.onDispose = (stop) => environment.teardown.push(stop);
+
   environment.dispose = () => {
+    // Stopped first, while its globals are still there: a page stopped after they are gone
+    // throws on the way out, and one left running would schedule work that nothing clears.
+    for (const stop of environment.teardown.reverse()) stop();
     for (const id of environment.timers) REAL.clearInterval(id);
     environment.timers.clear();
     URL.createObjectURL = createObjectURL;

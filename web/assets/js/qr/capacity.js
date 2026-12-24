@@ -31,7 +31,9 @@ export const DATA_CODEWORDS = Object.freeze([
   [2434, 1914, 1354, 1054], [2566, 1992, 1426, 1096], [2702, 2102, 1502, 1142], [2812, 2216, 1582, 1222], [2956, 2334, 1666, 1276],
 ]);
 
-/** The sizes offered in the interface; their display words live in ui/i18n.js (`opt.size.*`). */
+/**
+ * The sizes offered in the interface; their display words live in ui/i18n.js (`opt.size.*`).
+ */
 export const SIZE_PRESETS = Object.freeze([
   { id: 'xs', version: 10 },
   { id: 's', version: 15 },
@@ -39,8 +41,14 @@ export const SIZE_PRESETS = Object.freeze([
   { id: 'l', version: 26 },
   { id: 'xl', version: 40 },
 ]);
-export const DEFAULT_SIZE_PRESET = 'm';
-export const DEFAULT_ECC = 'M';
+/**
+ * What a transfer starts with. Chosen for a camera that is not sharp: a
+ * smaller code has fewer, larger modules, and the highest error-correction
+ * level puts up with blur, glare and a bad angle. Both cost capacity, which
+ * the frame interval pays for in time rather than in failed reads.
+ */
+export const DEFAULT_SIZE_PRESET = 's';
+export const DEFAULT_ECC = 'H';
 
 /** Bits of the character-count field in alphanumeric mode. */
 function charCountBits(version) {

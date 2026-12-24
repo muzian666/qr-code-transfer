@@ -6,10 +6,16 @@
  *   scanner.stop();
  *
  * Frames are read one at a time: each decode finishes before the next starts,
- * so a slow machine degrades the frame rate instead of piling up work.
+ * so a slow machine degrades the frame rate instead of piling up work. A
+ * frame that takes long to read, because the camera is looking at a pattern
+ * the built-in decoder chokes on, is followed by a pause as long as itself,
+ * so that the page keeps its share of the time and can still be stopped.
  */
 
-import { createDecoder } from './decode.js';
+import { createDecoder, SLOW_DECODE_MS } from './decode.js';
+
+/** The longest pause that follows a slow frame. */
+const MAX_PAUSE_MS = 1500;
 
 /**
  * A camera that cannot be used. The `code` names the reason; the interface
@@ -108,22 +114,26 @@ export class CameraScanner {
     this._schedule();
   }
 
-  _schedule() {
-    this._timer = setTimeout(() => this._tick(), this._intervalMs);
+  _schedule(delay = this._intervalMs) {
+    this._timer = setTimeout(() => this._tick(), delay);
   }
 
   async _tick() {
     if (this._stopped) return;
+    let spent = 0;
     // readyState 2 = enough data to paint the current frame
     if (this._video.readyState >= 2 && this._video.videoWidth > 0) {
+      const started = performance.now();
       try {
         const texts = await this._decoder.scan(this._video, { maxWidth: this._maxWidth });
         if (!this._stopped) for (const text of texts) this._onText(text);
       } catch {
         // A single failed read is normal (camera starting, frame switching). Try again on the next tick.
       }
+      spent = performance.now() - started;
     }
-    if (!this._stopped) this._schedule();
+    // A frame that took long to read is followed by a pause of the same length, so that the page stays usable meanwhile.
+    if (!this._stopped) this._schedule(spent > SLOW_DECODE_MS ? Math.min(spent, MAX_PAUSE_MS) : this._intervalMs);
   }
 
   _end() {

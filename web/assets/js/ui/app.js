@@ -1,7 +1,8 @@
 /**
  * The application shell: header, navigation, overlays, the staging area, the
- * receiver session that survives navigation, and the guards that destroy
- * everything on idle, on leaving, or on request.
+ * receiver session (which keeps what has arrived and forgets what has not
+ * once the receive view is left), and the guards that destroy everything on
+ * idle, on leaving, or on request.
  *
  * The page keeps no state anywhere but in the fields of this object.
  */
@@ -13,7 +14,7 @@ import { createDecoder } from '../qr/decode.js';
 import { h, icon, setText } from './dom.js';
 import { getLang, setLang, t } from './i18n.js';
 import { confirmDialog, createLayers } from './layers.js';
-import { DEFAULT_PROTECTION } from './options.js';
+import { DEFAULT_INTERVAL_MS, DEFAULT_PROTECTION } from './options.js';
 import { setSoundEnabled } from './sound.js';
 import { openSettings } from './settings-dialog.js';
 import { openStaging } from './staging-drawer.js';
@@ -39,7 +40,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   sound: true,
   qrSize: DEFAULT_SIZE_PRESET,
   ecc: DEFAULT_ECC,
-  intervalMs: 250,
+  intervalMs: DEFAULT_INTERVAL_MS,
   // No passphrase and nothing encrypted, until the operator chooses otherwise.
   protection: DEFAULT_PROTECTION,
 });
@@ -62,8 +63,10 @@ export class App {
     this.view = null;
     /** Where the page is, so that a language switch can rebuild the same view. */
     this._lastNav = { name: 'home', params: {} };
-    /** A transfer or a scan is running: the idle wipe must not fire. */
-    this.busy = false;
+    /** Set by a view that runs something which must not be cut short: a transfer or a scan. */
+    this._busy = false;
+    /** Work in flight that holds the page the same way, each with its own token (see hold()). */
+    this._holds = new Set();
     /** The current view holds content that would be lost on reload. */
     this.viewDirty = false;
 
@@ -190,9 +193,27 @@ export class App {
     }
   }
 
+  /** A view that runs a transfer or a scan holds the page for as long as it lasts. */
   setBusy(busy) {
-    this.busy = busy;
+    this._busy = busy;
     if (busy) this.idleReset();
+  }
+
+  /**
+   * Holds the page for work in flight: a file being read, the codes of a
+   * transfer being prepared. The idle wipe waits, a wipe is offered, and a
+   * view is not rebuilt under it. Returns the function that lets go.
+   */
+  hold() {
+    const token = Symbol('hold');
+    this._holds.add(token);
+    this.idleReset();
+    return () => this._holds.delete(token);
+  }
+
+  /** A transfer, a scan or work in flight is running: the idle wipe must not fire. */
+  get busy() {
+    return this._busy || this._holds.size > 0;
   }
 
   setViewDirty(dirty) {
@@ -208,9 +229,13 @@ export class App {
     this._idleWarned = false;
   }
 
-  /** Content that took work to produce and that a reload would lose. */
+  /**
+   * Content that took work to produce and that a reload would lose: staged
+   * items, a draft, and every transfer that has not arrived yet, wherever it
+   * is on the page.
+   */
   hasWork() {
-    return this.staging.count() > 0 || this.viewDirty;
+    return this.staging.count() > 0 || this.viewDirty || this.receiver.pending().length > 0;
   }
 
   /** Everything a wipe would destroy: the work above, plus a typed passphrase. */
@@ -245,6 +270,7 @@ export class App {
   _destroy() {
     this._layers.close();
     const view = this.view;
+    // Said first, so that a view letting go knows the page is being emptied.
     this.view = null;
     if (view && typeof view.unmount === 'function') view.unmount();
     // Nothing sensitive may stay attached to the document, even on the way out.
@@ -253,7 +279,8 @@ export class App {
     this.receiver.dispose();
     this.receiver = new ReceiverSession();
     this.receivePassphrase = null;
-    this.busy = false;
+    this._busy = false;
+    this._holds.clear();
     this.viewDirty = false;
     this._masks.clear();
   }

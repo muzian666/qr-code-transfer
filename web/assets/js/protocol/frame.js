@@ -6,7 +6,7 @@
  *
  *   offset  size  field
  *   0       3     magic "QTX"
- *   3       1     protocol version (0x01)
+ *   3       1     protocol version (0x02; 0x01 is still read)
  *   4       1     KDF id (see KDF_IDS: none, or Argon2id, 64 MiB, t=3, p=1, over the passphrase in a given form)
  *   5       16    transfer salt (random, per transfer)
  *   21      4     frame nonce
@@ -36,7 +36,29 @@
 import { base45Decode, base45Encode } from '../util/base45.js';
 
 export const MAGIC = 'QTX';
-export const PROTOCOL_VERSION = 0x01;
+/**
+ * The protocol version every new frame goes out with.
+ *
+ * Version 2 lays a frame out exactly as version 1 did. The one thing that
+ * changed is what the check code on the sending screen is made from (see
+ * checkcode.js): since version 2 it covers the name, the type and the length
+ * of the content as well as the content itself. The receiver has to know
+ * which of the two a sender showed, so it reads it here. A version 1
+ * receiver shown a version 2 frame says that it comes from a newer version.
+ */
+export const PROTOCOL_VERSION = 0x02;
+/** Every protocol version this build reads, newest first. */
+export const SUPPORTED_VERSIONS = Object.freeze([PROTOCOL_VERSION, 0x01]);
+
+/**
+ * Whether a frame's protocol version is one this build can read.
+ * @param {number} value
+ * @returns {boolean}
+ */
+export function isSupportedVersion(value) {
+  return SUPPORTED_VERSIONS.some((version) => version === value);
+}
+
 /**
  * What stands between a frame and whoever photographs it, as byte 4 says.
  *
@@ -131,17 +153,20 @@ export function plainNonceForIndex(index) {
 
 /**
  * `kdfId` says what protects the frame; it is left out for an ordinary encrypted one.
+ * `version` is left out for a frame of the current protocol version.
  * @param {Uint8Array} salt
  * @param {Uint8Array} nonce
  * @param {KdfId} [kdfId]
+ * @param {number} [version]
  * @returns {Uint8Array}
  */
-export function buildHeader(salt, nonce, kdfId = KDF_ID) {
+export function buildHeader(salt, nonce, kdfId = KDF_ID, version = PROTOCOL_VERSION) {
   if (salt.length !== SALT_LEN || nonce.length !== NONCE_LEN) throw new RangeError('bad salt or nonce length');
   if (!isSupportedKdfId(kdfId)) throw new RangeError('unknown KDF id');
+  if (!isSupportedVersion(version)) throw new RangeError('unknown protocol version');
   const header = new Uint8Array(HEADER_LEN);
   header.set([0x51, 0x54, 0x58], 0);
-  header[3] = PROTOCOL_VERSION;
+  header[3] = version;
   header[4] = kdfId;
   header.set(salt, 5);
   header.set(nonce, 21);
@@ -172,6 +197,7 @@ export function encodeFrameText(frame) {
 /**
  * A frame as read from a QR code.
  * @typedef {object} ParsedFrame
+ * @property {number} version the protocol version
  * @property {KdfId} kdfId
  * @property {Uint8Array} salt
  * @property {Uint8Array} nonce
@@ -188,11 +214,12 @@ export function parseFrameText(text) {
   const bytes = base45Decode(text);
   if (!bytes || bytes.length < MIN_FRAME_LEN) return { ok: false, reason: 'foreign' };
   if (bytes[0] !== 0x51 || bytes[1] !== 0x54 || bytes[2] !== 0x58) return { ok: false, reason: 'foreign' };
-  if (bytes[3] !== PROTOCOL_VERSION) return { ok: false, reason: 'unsupported-version' };
+  if (!isSupportedVersion(bytes[3])) return { ok: false, reason: 'unsupported-version' };
   if (!isSupportedKdfId(bytes[4])) return { ok: false, reason: 'unsupported-kdf' };
   return {
     ok: true,
     frame: {
+      version: bytes[3],
       kdfId: bytes[4],
       salt: bytes.subarray(5, 21),
       nonce: bytes.subarray(21, 25),

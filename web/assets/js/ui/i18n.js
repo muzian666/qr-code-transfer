@@ -125,7 +125,7 @@ export const STRINGS = Object.freeze({
     zh: '完成',
   },
   'word.fingerprint': {
-    en: 'Checksum',
+    en: 'Check code',
     zh: '校验码',
   },
   'word.protection': {
@@ -184,7 +184,7 @@ export const STRINGS = Object.freeze({
     zh: '接收',
   },
   'home.receive.text': {
-    en: 'Scan the codes with the camera, type the passphrase for encrypted transfers, and compare the checksum with the sender.',
+    en: 'Scan the codes with the camera, type the passphrase for encrypted transfers, and compare the check code with the sender.',
     zh: '用摄像头扫描二维码，加密的内容输入口令解密，再与发送端核对校验码。',
   },
   'home.choiceMore': {
@@ -224,8 +224,8 @@ export const STRINGS = Object.freeze({
     zh: '核对',
   },
   'home.steps.4.text': {
-    en: 'Against the checksum on the sending screen, type its first and last 4 characters.',
-    zh: '对照发送端的校验码，输入前后各 4 位。',
+    en: 'Against the check code on the sending screen, type its first and last 8 characters.',
+    zh: '对照发送端的校验码，输入前后各 8 位。',
   },
   'home.assurances.title': {
     en: 'Security by design',
@@ -252,8 +252,8 @@ export const STRINGS = Object.freeze({
     zh: '人工核对',
   },
   'home.assure.3.text': {
-    en: 'The receiver must compare the SHA-256 checksum with the sending screen; the download appears only once the two are confirmed identical.',
-    zh: '接收端需要对照发送端核对 SHA-256 校验码，确认内容完全一致后才提供下载。',
+    en: 'The receiver must compare the check code with the sending screen, and it covers the file name, the type and the length as well as the content. A file can be downloaded, or a text shown or copied, only once the two are confirmed identical.',
+    zh: '接收端需要对照发送端核对校验码，它同时覆盖文件名、类型、长度和内容。确认一致后才能下载文件，或显示、复制文本。',
   },
 
   // --- options ------------------------------------------------------------------
@@ -275,12 +275,12 @@ export const STRINGS = Object.freeze({
     zh: '小 · 57×57，适合小屏幕',
   },
   'opt.size.s': {
-    en: 'Medium · 77×77',
-    zh: '中 · 77×77',
+    en: 'Medium · 77×77, recommended for an ordinary camera',
+    zh: '中 · 77×77，普通摄像头推荐',
   },
   'opt.size.m': {
-    en: 'Large · 97×97, recommended',
-    zh: '大 · 97×97，推荐',
+    en: 'Large · 97×97',
+    zh: '大 · 97×97',
   },
   'opt.size.l': {
     en: 'Extra large · 121×121',
@@ -299,16 +299,16 @@ export const STRINGS = Object.freeze({
     zh: 'L · 容量最大',
   },
   'opt.ecc.M': {
-    en: 'M · recommended',
-    zh: 'M · 推荐',
+    en: 'M · balanced',
+    zh: 'M · 均衡',
   },
   'opt.ecc.Q': {
-    en: 'Q',
-    zh: 'Q',
+    en: 'Q · more error correction',
+    zh: 'Q · 纠错较强',
   },
   'opt.ecc.H': {
-    en: 'H · least capacity',
-    zh: 'H · 容量最小',
+    en: 'H · most error correction, recommended',
+    zh: 'H · 纠错最强，推荐',
   },
   'opt.interval.label': {
     en: 'Frame interval',
@@ -323,16 +323,16 @@ export const STRINGS = Object.freeze({
     zh: '快 · 约 6 帧/秒',
   },
   'opt.interval.250': {
-    en: 'Standard · about 3 frames/s',
-    zh: '标准 · 约 3 帧/秒',
+    en: 'Medium · about 3 frames/s',
+    zh: '中速 · 约 3 帧/秒',
   },
   'opt.interval.400': {
     en: 'Slow',
     zh: '慢',
   },
   'opt.interval.700': {
-    en: 'Very slow',
-    zh: '很慢',
+    en: 'Very slow · recommended for an ordinary camera',
+    zh: '很慢 · 普通摄像头推荐',
   },
   'opt.autowipe.5': {
     en: '5 minutes',
@@ -454,8 +454,8 @@ export const STRINGS = Object.freeze({
     zh: '更换文件',
   },
   'send.file.summaryMeta': {
-    en: '{size} · checksum {head} ···· {tail}',
-    zh: '{size} · 校验码 {head} ···· {tail}',
+    en: 'Read into memory · {size}',
+    zh: '已读入内存 · {size}',
   },
   'send.issue.contentTooBig': {
     en: 'The content is too large; the limit is {max}.',
@@ -529,19 +529,19 @@ export const STRINGS = Object.freeze({
     zh: '口令',
   },
   'stage.plainWarning': {
-    en: 'Unencrypted: no passphrase, the receiver just scans. Anyone who photographs the codes can read the content — and forge it. Ask the receiver to compare the checksum.',
+    en: 'Unencrypted: no passphrase, the receiver just scans. Anyone who photographs the codes can read the content — and forge it. Ask the receiver to compare the check code.',
     zh: '未加密：无需口令，接收端直接扫描。拍到二维码的人可以读出内容，也可以伪造内容，请对方核对校验码。',
   },
   'stage.check.file': {
-    en: 'Checksum · the receiver must compare it',
+    en: 'Check code · the receiver must compare it',
     zh: '校验码 · 接收端需核对',
   },
   'stage.check.encrypted': {
-    en: 'Checksum · the receiver may compare it',
-    zh: '校验码 · 接收端可选核对',
+    en: 'Check code · the receiver must compare it',
+    zh: '校验码 · 接收端需核对',
   },
   'stage.check.plain': {
-    en: 'Checksum · unencrypted, the receiver should compare it',
+    en: 'Check code · unencrypted, the receiver must compare it',
     zh: '校验码 · 未加密，请接收端核对',
   },
   'stage.fullHash': {
@@ -553,8 +553,16 @@ export const STRINGS = Object.freeze({
     zh: '收起 SHA-256',
   },
   'stage.densityWarning': {
-    en: 'The screen has too few pixels to show this QR size sharply; the receiver may fail to read it. End the transfer and use a smaller QR size.',
-    zh: '屏幕像素不足以清晰显示这个尺寸的二维码，接收端可能无法识别。请结束传输，改用较小的二维码尺寸。',
+    en: 'The screen has too few pixels to show this QR size sharply; the receiver may fail to read it. Choose a smaller QR size below.',
+    zh: '屏幕像素不足以清晰显示这个尺寸的二维码，接收端可能无法识别。请在下方改用较小的二维码尺寸。',
+  },
+  'stage.regenerating': {
+    en: 'Remaking the QR codes… the receiver has to scan from the first frame again.',
+    zh: '正在重新生成二维码…接收端需要从第一帧重新扫描。',
+  },
+  'stage.options.hint': {
+    en: 'The interval takes effect at once. A smaller size or a stronger error correction is easier to read but carries less per frame, and remakes the codes, so the receiver starts over.',
+    zh: '切换间隔立即生效。改小尺寸或提高纠错级别更容易识别，但每帧承载更少，并且会重新生成二维码，接收端需要重新扫描。',
   },
   'stage.pause': {
     en: 'Pause',
@@ -656,20 +664,40 @@ export const STRINGS = Object.freeze({
     zh: '已收到 {got} 段 · 等待首帧',
   },
   'receive.done.encrypted.file': {
-    en: 'Received. Compare the checksum with the sending screen; once it matches, the file can be downloaded.',
+    en: 'Received. Compare the check code with the sending screen; once it matches, the file can be downloaded.',
     zh: '接收完成。请对照发送端核对校验码，通过后即可下载。',
   },
   'receive.done.encrypted.text': {
-    en: 'Received. Copy it, or forward it to the next device.',
-    zh: '接收完成。可以复制，或转发给下一台设备。',
+    en: 'Received. Compare the check code with the sending screen; once it matches, the text can be shown and copied.',
+    zh: '接收完成。请对照发送端核对校验码，通过后才能显示和复制。',
   },
   'receive.done.plain.file': {
-    en: 'Received, but this transfer was not encrypted: anyone who photographed the codes can read it. Compare the checksum with the sending screen before downloading.',
+    en: 'Received, but this transfer was not encrypted: anyone who photographed the codes can read it. Compare the check code with the sending screen before downloading.',
     zh: '接收完成，但这次传输没有加密：拍到二维码的人都能读到它。请对照发送端核对校验码，通过后再下载。',
   },
   'receive.done.plain.text': {
-    en: 'Received, but this transfer was not encrypted: anyone could have shown these codes. Compare the checksum with the sending screen before copying or forwarding.',
-    zh: '接收完成，但这次传输没有加密：内容可能是任何人出示的。请对照发送端核对校验码，再复制或转发。',
+    en: 'Received, but this transfer was not encrypted: anyone could have shown these codes. Compare the check code with the sending screen before the text is shown or copied.',
+    zh: '接收完成，但这次传输没有加密：内容可能是任何人出示的。请对照发送端核对校验码，通过后才能显示或复制。',
+  },
+  'receive.left.pending': {
+    en: '{n} transfer(s) that had not arrived were given up: leaving this page forgets them.',
+    zh: '已放弃 {n} 个未完成的接收：离开此页会丢弃它们。',
+  },
+  'receive.images.ignored': {
+    en: 'At most 10 images are read at once; {n} more were not looked at.',
+    zh: '一次最多识别 10 张图片，其余 {n} 张未处理。',
+  },
+  'receive.images.skipped.too-large': {
+    en: '{n} image(s) were skipped as too large.',
+    zh: '已跳过 {n} 张过大的图片。',
+  },
+  'receive.images.skipped.unsupported': {
+    en: '{n} file(s) were skipped: not a PNG, JPEG, GIF, BMP or WebP image.',
+    zh: '已跳过 {n} 个文件：不是 PNG、JPEG、GIF、BMP 或 WebP 图片。',
+  },
+  'receive.images.skipped.unreadable': {
+    en: '{n} image(s) were skipped because they could not be opened.',
+    zh: '已跳过 {n} 张无法打开的图片。',
   },
   'receive.stagingFull': {
     en: 'The staging area is full. Open it, clear some space, and receive again.',
@@ -726,6 +754,10 @@ export const STRINGS = Object.freeze({
   'receive.pass.confirmed': {
     en: 'Passphrase confirmed; waiting for codes.',
     zh: '口令已确认，等待识别二维码。',
+  },
+  'receive.pass.recovered': {
+    en: 'The frames that did not open were not this transfer\'s; the passphrase is right and the transfer is being received.',
+    zh: '之前打不开的帧并不属于这次传输：口令是正确的，正在继续接收。',
   },
   'receive.pass.required.new': {
     en: 'A new encrypted transfer has been seen; type its passphrase.',
@@ -894,8 +926,8 @@ export const STRINGS = Object.freeze({
     zh: '无操作时自动清空',
   },
   'settings.autowipe.desc': {
-    en: 'When the time passes, the staging area and the passphrase are destroyed. A transfer in progress is never interrupted.',
-    zh: '到达时间后销毁暂留区和口令；传输进行中不会触发。',
+    en: 'When the time passes, the staging area, any transfer that has not arrived and the passphrase are destroyed. A transfer in progress is never interrupted.',
+    zh: '到达时间后销毁暂留区、未完成的接收和口令；传输进行中不会触发。',
   },
   'settings.mask.title': {
     en: 'Hide sensitive content when the window loses focus',
@@ -949,12 +981,12 @@ export const STRINGS = Object.freeze({
   // --- verify form --------------------------------------------------------------------
 
   'verify.hint.required': {
-    en: 'Find the checksum on the sending screen and type its first 4 and last 4 characters. The download appears only once they match.',
-    zh: '在发送端屏幕上找到「校验码」，输入它的前 4 位和后 4 位。核对通过后才能下载。',
+    en: 'Find the check code on the sending screen and type its first {n} and last {n} characters. Nothing is shown or downloaded until they match.',
+    zh: '在发送端屏幕上找到「校验码」，输入它的前 {n} 位和后 {n} 位。核对通过后才能显示或下载。',
   },
-  'verify.hint.optional': {
-    en: 'Optional: compare against the checksum on the sending screen to confirm the content is identical.',
-    zh: '可选：与发送端屏幕上的「校验码」比对，确认内容一致。',
+  'verify.hint.legacy': {
+    en: 'This transfer comes from an older version of QR Transfer, whose screen shows only 4 characters at each end. Open its full SHA-256 and type the first {n} and last {n} characters.',
+    zh: '这次传输来自旧版本的隔网传码，发送端只显示前后各 4 位。请打开发送端的「完整 SHA-256」，输入前 {n} 位和后 {n} 位。',
   },
   'verify.first': {
     en: 'First {n}',
@@ -965,12 +997,12 @@ export const STRINGS = Object.freeze({
     zh: '后 {n} 位',
   },
   'verify.ok': {
-    en: 'They match: the content matches the checksum shown on the sending screen.',
-    zh: '校验一致：内容与发送端显示的校验码相符。',
+    en: 'They match: the transfer is the one whose check code the sending screen shows.',
+    zh: '校验一致：与发送端显示的校验码相符。',
   },
   'verify.mismatch': {
-    en: 'They do not match. Compare the checksum on the sending screen and type it again; nothing can be downloaded until they do.',
-    zh: '校验不一致。请回到发送端核对校验码后重新输入；核对通过之前不会提供下载。',
+    en: 'They do not match. Compare the check code on the sending screen and type it again; nothing can be shown or downloaded until they do.',
+    zh: '校验不一致。请回到发送端核对校验码后重新输入；核对通过之前不会显示或提供下载。',
   },
 
   // --- item card ------------------------------------------------------------------------
@@ -1000,20 +1032,16 @@ export const STRINGS = Object.freeze({
     zh: '转发',
   },
   'item.verify': {
-    en: 'Compare checksum',
+    en: 'Compare check code',
     zh: '核对校验码',
   },
   'item.verify.hide': {
     en: 'Hide comparison',
     zh: '收起核对',
   },
-  'item.verify.optional': {
-    en: 'Compare checksum (optional)',
-    zh: '核对校验码（可选）',
-  },
-  'item.verify.recommended': {
-    en: 'Compare checksum (unencrypted — recommended)',
-    zh: '核对校验码（未加密，建议核对）',
+  'item.text.locked': {
+    en: 'The text stays hidden until the check code is compared with the sending screen.',
+    zh: '核对校验码之前，文本保持隐藏。',
   },
   'item.delete': {
     en: 'Delete',
@@ -1024,8 +1052,8 @@ export const STRINGS = Object.freeze({
     zh: '确认删除',
   },
   'item.toast.verified': {
-    en: 'They match: the content matches the checksum shown on the sending screen.',
-    zh: '校验一致：内容与发送端显示的校验码相符。',
+    en: 'They match: the transfer is the one whose check code the sending screen shows.',
+    zh: '校验一致：与发送端显示的校验码相符。',
   },
   'item.toast.copied': {
     en: 'Copied to the clipboard',
@@ -1113,8 +1141,8 @@ export const STRINGS = Object.freeze({
     zh: '清空全部内容',
   },
   'app.wipe.message': {
-    en: 'The staging area, the passphrase and anything typed will be destroyed at once and cannot be recovered. Wipe everything?',
-    zh: '暂留区、口令和当前输入都会立即销毁，无法恢复。确定要清空吗？',
+    en: 'The staging area, transfers that have not arrived, the passphrase and anything typed will be destroyed at once and cannot be recovered. Wipe everything?',
+    zh: '暂留区、未完成的接收、口令和当前输入都会立即销毁，无法恢复。确定要清空吗？',
   },
   'app.wipe.confirm': {
     en: 'Wipe everything',

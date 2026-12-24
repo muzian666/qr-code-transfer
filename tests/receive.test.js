@@ -5,17 +5,21 @@
  */
 
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { base45Decode, base45Encode } from '../web/assets/js/util/base45.js';
 import { KDF_IDS } from '../web/assets/js/protocol/frame.js';
-import { createCameraStream, createCanvas, StandInEvent } from './helpers/stand-ins.js';
+import { KIND } from '../web/assets/js/protocol/message.js';
+import { checkCodeHex } from '../web/assets/js/protocol/checkcode.js';
+import { createCameraStream, createCanvas, imageFile, StandInEvent } from './helpers/stand-ins.js';
 import { manualFrames } from './helpers/manual-sender.js';
 import {
   asksBeforeLeaving,
   blur,
   buttonNamed,
+  checkParts,
   click,
   codeCanvas,
   confirmPassphrase,
@@ -42,6 +46,7 @@ import {
   textIn,
   toasts,
   type,
+  verifyWith,
   waitFor,
 } from './helpers/drive.js';
 
@@ -50,22 +55,21 @@ const encode = (text) => new TextEncoder().encode(text);
 // Test input only; not a credential for anything.
 const OTHER_PASSPHRASE = 'a different unit-test pass phrase';
 
-/** Makes a transfer on a device that is then switched off, and returns what its screen showed. */
+/** Makes a transfer on a device that is then switched off, and returns what its screen showed. The device is switched off even when making the transfer fails: a page left on would keep its timers running. */
 async function sendFrom(make) {
   const sender = openDevice();
-  const sent = await make(sender);
-  sender.environment.dispose();
-  return sent;
+  try {
+    return await make(sender);
+  } finally {
+    sender.environment.dispose();
+  }
 }
 
 const MESSAGE = '接收地址: bc1qxy2gdyedcjh09qwe\n金额: 0.042 BTC';
 
-function enterCheck(card, head, tail) {
-  type(card.querySelector('input[aria-label="前 4 位"]'), head);
-  type(card.querySelector('input[aria-label="后 4 位"]'), tail);
-}
+const chips = (card) => [...card.querySelectorAll('.chip')].map((chip) => squeezed(chip));
 
-test('a message read through the camera arrives masked, and copies exactly', async (t) => {
+test('a message read through the camera stays hidden until its check code is compared, then shows and copies exactly', async (t) => {
   const sent = await sendFrom((device) => sendText(device, MESSAGE));
 
   const device = openDevice();
@@ -89,17 +93,62 @@ test('a message read through the camera arrives masked, and copies exactly', asy
   assert.equal(buttonNamed(document.querySelector('#main'), '停止扫描').hidden, true);
 
   assert.ok(squeezed(card.querySelector('.item__title')).includes('文本消息'));
-  assert.ok(!exposed().includes('0.042'), 'the plaintext is not in the page while it is masked');
+  // Nothing shows where a text came from, encrypted or not: it waits for the check like a file does.
+  assert.deepEqual(chips(card), ['待核对']);
+  assert.equal(findButton(card, '显示'), null, 'the text cannot be shown before the check');
+  assert.equal(findButton(card, '复制'), null, 'and not copied either');
+  assert.ok(!exposed().includes('0.042'), 'the plaintext is not in the page while it is unchecked');
   assert.equal(app.staging.count(), 1);
   assert.equal(document.getElementById('staging-count').hidden, false);
   assert.equal(squeezed(document.getElementById('staging-count')), '1');
   assert.ok(notices(document).some((notice) => notice.includes('接收完成')));
+  assert.ok(notices(document).some((notice) => notice.includes('通过后才能显示和复制')), 'and it says what comes next');
   assert.equal(document.querySelector('#main .progress').hidden, true, 'the progress box goes away once the transfer is complete');
 
-  click(buttonNamed(card, '复制'));
-  await waitFor(() => environment.clipboard.length === 1, 'the copy');
-  assert.deepEqual(environment.clipboard, [MESSAGE]);
-  assert.equal(card.querySelector('textarea'), null, 'copying does not reveal anything');
+  // The check: eight characters at each end, read off the sending screen. Before the comparison
+  // the page holds neither end of the code, wherever a screenshot could read it.
+  const { head, tail } = checkParts(sent.fingerprint);
+  const shownText = () => squeeze(exposed()).toUpperCase();
+  for (const part of [head, tail]) assert.equal(shownText().includes(part), false, 'the check code is not in the page before it is compared');
+  click(buttonNamed(card, '核对校验码'));
+  const first = card.querySelector('input[aria-label="前 8 位"]');
+  const last = card.querySelector('input[aria-label="后 8 位"]');
+  const confirm = buttonNamed(card, '确认');
+  assert.equal(first.getAttribute('maxlength'), '8');
+  assert.equal(confirm.disabled, true);
+  type(first, 'zz!!');
+  assert.equal(first.value, '', 'only hexadecimal characters get through');
+  type(first, head.toLowerCase().slice(0, 4));
+  assert.equal(confirm.disabled, true, 'eight characters each');
+  assert.equal(document.activeElement, first, 'the first half is not complete yet');
+  type(first, head.toLowerCase());
+  assert.equal(first.value, head, 'typed in lower case, kept in upper');
+  assert.equal(confirm.disabled, true, 'both halves are needed');
+  assert.equal(document.activeElement, last, 'the focus moves on once the first half is complete');
+  type(last, tail.toLowerCase());
+  assert.equal(confirm.disabled, false, 'both halves complete: the comparison can be made');
+  type(first, '00000000');
+  assert.equal(confirm.disabled, false);
+  click(confirm);
+  assert.ok(squeezed(card.querySelector('.verify__status')).includes('校验不一致'));
+  assert.equal(first.value, '', 'the wrong entry is cleared for another try');
+  assert.equal(findButton(card, '显示'), null, 'a failed check still shows nothing');
+  for (const part of [head, tail]) assert.equal(shownText().includes(part), false);
+
+  enterCheck(card, head, tail);
+  press(last, 'Enter');
+  // The check replaces itself: nothing left to enter, and the check code now on show.
+  assert.equal(card.querySelector('.verify'), null, 'the check is offered once');
+  assert.equal(app.staging.list()[0].verified, true);
+  assert.deepEqual(chips(card), ['已核对']);
+  assert.ok(squeezed(card.querySelector('.fingerprint')).includes(`${head}····${tail}`));
+  assert.ok(toasts(document).includes('校验一致：与发送端显示的校验码相符。'), 'the result is said out loud');
+  assert.ok(card.querySelector('.hash').hidden, 'only the two ends are on show; the whole code waits to be asked for');
+  click(buttonNamed(card, '完整SHA-256'));
+  assert.equal(card.querySelector('.hash').hidden, false);
+  assert.ok(shownText().includes(sent.checkCode), 'the whole check code on request');
+  // Still hidden, as before.
+  assert.equal(card.querySelector('textarea'), null);
 
   // Shown on request; hidden again whenever the user looks away.
   click(buttonNamed(card, '显示'));
@@ -115,28 +164,11 @@ test('a message read through the camera arrives masked, and copies exactly', asy
   assert.equal(card.querySelector('textarea'), null, 'masked when the page is hidden');
   Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
 
-  // For text the checksum is optional, and it is never shown before it is checked.
-  const digest = sha256Hex(encode(MESSAGE));
-  assert.ok(!exposed().includes(digest.slice(0, 8)), 'the checksum is not shown before it is checked');
-  const disclosure = card.querySelector('details');
-  disclosure.open = true;
-  disclosure.dispatchEvent(new StandInEvent('toggle'));
-  assert.equal(buttonNamed(card, '确认').disabled, true);
-  enterCheck(card, '0000', digest.slice(-4));
-  click(buttonNamed(card, '确认'));
-  assert.ok(squeezed(card.querySelector('.verify__status')).includes('校验不一致'));
-  enterCheck(card, digest.slice(0, 4), digest.slice(-4));
-  press(card.querySelector('input[aria-label="后 4 位"]'), 'Enter');
-  // The check replaces itself: nothing left to enter, and the checksum now on show.
-  assert.equal(card.querySelector('.verify'), null, 'the check is offered once');
-  assert.equal(app.staging.list()[0].verified, true);
-  assert.ok(squeezed(card.querySelector('.fingerprint')).includes(`${digest.slice(0, 4)}····${digest.slice(-4)}`));
-  assert.ok(toasts(document).includes('校验一致：内容与发送端显示的校验码相符。'), 'the result is said out loud');
-  assert.ok(!exposed().includes(digest), 'only the two ends are on show');
-  click(buttonNamed(card, '完整SHA-256'));
-  assert.ok(squeeze(exposed()).includes(digest), 'the whole checksum on request');
-  // Still masked, as before.
-  assert.equal(card.querySelector('textarea'), null);
+  // Copying puts exactly the message on the clipboard, and reveals nothing.
+  click(buttonNamed(card, '复制'));
+  await waitFor(() => environment.clipboard.length === 1, 'the copy');
+  assert.deepEqual(environment.clipboard, [MESSAGE]);
+  assert.equal(card.querySelector('textarea'), null, 'copying does not reveal anything');
 
   // Leaving the view forgets the passphrase; what arrived stays, for forwarding.
   click(document.querySelector('#main .btn--back'));
@@ -147,6 +179,11 @@ test('a message read through the camera arrives masked, and copies exactly', asy
   openReceive(device);
   assert.equal(document.querySelector('#main input[type=password]').value, '', 'the passphrase is not carried back');
 });
+
+function enterCheck(card, head, tail) {
+  type(card.querySelector('input[aria-label="前 8 位"]'), head);
+  type(card.querySelector('input[aria-label="后 8 位"]'), tail);
+}
 
 test('the passphrase goes in without its dashes, in lower case, with spaces instead', async (t) => {
   const sent = await sendFrom((device) => sendText(device, MESSAGE));
@@ -223,7 +260,41 @@ test('a wrong passphrase is reported, and the right one then completes', async (
   assert.deepEqual(app.staging.list()[0].bytes, encode(MESSAGE));
 });
 
-test('a transfer that was not encrypted arrives with no passphrase at all, and is marked as such', async (t) => {
+test('frames forged under a transfer\'s salt get the passphrase blamed once, and the real frames take the blame back', async (t) => {
+  // A transfer of several frames, so that there is a moment between the first real frame and the last.
+  const text = '几帧真正的内容，用来看到误会消除的那一刻。'.repeat(6);
+  const sent = await sendFrom((device) => sendText(device, text));
+
+  const device = openDevice();
+  t.after(() => device.environment.dispose());
+  const { app, document } = device;
+  openReceive(device);
+  confirmPassphrase(document, sent.passphrase);
+  const issue = document.querySelector('#main .passfield .field-issue');
+
+  // Whoever photographed the sender's screen knows its salt and can show frames that carry it.
+  const frame = base45Decode(sent.frames[0].text);
+  for (let i = 1; i <= 3; i += 1) {
+    const copy = frame.slice();
+    copy[copy.length - 1] ^= i;
+    await app.receiver.ingestText(base45Encode(copy));
+  }
+  await waitFor(() => textIn(issue).includes('口令不正确'), 'the rejection');
+  assert.ok(notices(document).some((notice) => notice.includes('口令不正确，未能解密')));
+  assert.equal(receivedItems(document).length, 0);
+
+  // The real frames arrive, and nobody types anything: the report is taken back, and the transfer completes.
+  await scanCodes(device, sent.frames);
+  await waitFor(() => notices(document).some((notice) => notice.includes('口令是正确的')), 'the report to be taken back');
+  assert.equal(textIn(issue).includes('口令不正确'), false);
+  assert.ok(textIn(issue).includes('口令已确认'));
+  const card = await receivedItem(document);
+  stopCamera(document);
+  assert.deepEqual(app.staging.list()[0].bytes, encode(text));
+  assert.ok(squeezed(card.querySelector('.item__title')).includes('文本消息'));
+});
+
+test('a transfer that was not encrypted arrives with no passphrase at all, waits for the check, and is marked as such', async (t) => {
   const sent = await sendFrom((device) => sendText(device, MESSAGE, { encrypted: false }));
   assert.equal(sent.passphrase, null);
 
@@ -235,25 +306,22 @@ test('a transfer that was not encrypted arrives with no passphrase at all, and i
   const card = await receivedItem(document);
   stopCamera(document);
   assert.deepEqual(app.staging.list()[0].bytes, encode(MESSAGE));
-  // Received as anything else is, and marked, because nothing but the checksum says where it came from.
+  // Received as anything else is, and marked, because nothing but the check code says where it came from.
   assert.equal(app.staging.list()[0].encrypted, false);
   assert.equal(textIn(card.querySelector('.item__title')), '文本消息');
-  const chips = () => [...card.querySelectorAll('.chip')].map((chip) => squeezed(chip));
-  assert.deepEqual(chips(), ['未加密']);
+  assert.deepEqual(chips(card), ['未加密', '待核对']);
   assert.ok(notices(document).some((notice) => notice.includes('这次传输没有加密')), 'said out loud');
   assert.ok(squeezed(document.querySelector('#main .callout--warn')).includes('核对校验码'));
-  assert.ok(textIn(card.querySelector('details summary')).includes('未加密'), 'and the checksum is recommended');
+  assert.equal(findButton(card, '显示'), null, 'and until the check, there is nothing to show');
+  assert.equal(findButton(card, '复制'), null);
 
-  // The checksum still checks it against the sending screen, and is then shown as done.
-  const digest = sha256Hex(encode(MESSAGE));
+  // The check code still checks it against the sending screen, and is then shown as done.
+  click(buttonNamed(card, '核对校验码'));
+  verifyWith(card, sent.fingerprint);
+  assert.deepEqual(chips(card), ['未加密', '已核对']);
+  assert.equal(app.staging.list()[0].verified, true);
   click(buttonNamed(card, '显示'));
   assert.equal(card.querySelector('textarea').value, MESSAGE);
-  card.querySelector('details').open = true;
-  card.querySelector('details').dispatchEvent(new StandInEvent('toggle'));
-  enterCheck(card, digest.slice(0, 4), digest.slice(-4));
-  click(buttonNamed(card, '确认'));
-  assert.deepEqual(chips(), ['未加密', '已核对']);
-  assert.equal(app.staging.list()[0].verified, true);
 
   // The staging area lists it with the same mark.
   headerButton(document, 'btn-staging');
@@ -271,8 +339,8 @@ test('what was encrypted is not marked, and a passphrase already typed does not 
   await startCamera(device, { passphrase: sealed.passphrase, frames: sealed.frames });
   await receivedItem(document);
   assert.equal(app.staging.list()[0].encrypted, true);
-  assert.equal(document.querySelector('#main .item .chip--warn'), null, 'nothing to warn about');
-  assert.equal(textIn(document.querySelector('#main .callout--ok')), '接收完成。可以复制，或转发给下一台设备。');
+  assert.deepEqual(chips(document.querySelector('#main .item')), ['待核对'], 'nothing about it being in the clear');
+  assert.equal(textIn(document.querySelector('#main .callout--ok')), '接收完成。请对照发送端核对校验码，通过后才能显示和复制。');
 
   // The passphrase is still in use. A transfer that needs none is not asked about it.
   stopCamera(document);
@@ -286,11 +354,44 @@ test('what was encrypted is not marked, and a passphrase already typed does not 
   assert.equal(app.receiver.snapshot().some((transfer) => transfer.error), false);
 });
 
-test('a file that was not encrypted still waits for the checksum before it can be downloaded', async (t) => {
+test('a forged transfer with the same content but another name or type does not pass the comparison', async (t) => {
+  const bytes = new Uint8Array(600).map((_, i) => (i * 7 + 3) % 251);
+  const file = new File([bytes], '工资单-2026.pdf', { type: 'application/pdf' });
+  const sent = await sendFrom((device) => sendFile(device, file));
+  // A relay that got hold of the passphrase can seal whatever manifest it likes: here the same
+  // bytes, as a text. The frames are as authentic as the real ones; only the check code tells.
+  const forged = await manualFrames({ kind: KIND.TEXT, bytes, passphrase: sent.passphrase, version: 15, ecc: 'H' });
+  const forgedCode = fingerprintOf(await checkCodeHex({ kind: KIND.TEXT, nameBytes: new Uint8Array(0), size: bytes.length, contentHash: new Uint8Array(createHash('sha256').update(bytes).digest()) }));
+  assert.notEqual(forgedCode, sent.fingerprint, 'the forged transfer has a check code of its own, which the real screen never showed');
+
+  const device = openDevice();
+  t.after(() => device.environment.dispose());
+  const { app, document } = device;
+  await startCamera(device, { passphrase: sent.passphrase, frames: forged.frames.map((text) => ({ canvas: codeCanvas(text) })) });
+  const card = await receivedItem(document);
+  stopCamera(document);
+  assert.ok(squeezed(card.querySelector('.item__title')).includes('文本消息'), 'the receiver shows what the forged frames claim to be');
+  assert.equal(app.receiver.snapshot().some((transfer) => transfer.error), false, 'nothing in the protocol objects: the frames are authentic');
+  assert.deepEqual(app.staging.list()[0].bytes, bytes, 'and the content is the very content that was sent');
+
+  // The operator types the code on the real sending screen: it does not match.
+  click(buttonNamed(card, '核对校验码'));
+  enterCheck(card, ...Object.values(checkParts(sent.fingerprint)));
+  click(buttonNamed(card, '确认'));
+  assert.ok(squeezed(card.querySelector('.verify__status')).includes('校验不一致'));
+  assert.equal(app.staging.list()[0].verified, false);
+  assert.equal(findButton(card, '显示'), null, 'and the content stays hidden');
+
+  // Only the forged transfer's own code passes: what decides is the code read off a screen.
+  enterCheck(card, ...Object.values(checkParts(forgedCode)));
+  click(buttonNamed(card, '确认'));
+  assert.equal(app.staging.list()[0].verified, true);
+});
+
+test('a file that was not encrypted still waits for the check code before it can be downloaded', async (t) => {
   const bytes = new Uint8Array(3000).map((_, i) => (i * 7 + 3) % 251);
   const file = new File([bytes], '钱包地址 备份.txt', { type: 'text/plain' });
   const sent = await sendFrom((device) => sendFile(device, file, { encrypted: false }));
-  const digest = sha256Hex(bytes);
 
   const device = openDevice();
   t.after(() => device.environment.dispose());
@@ -299,12 +400,11 @@ test('a file that was not encrypted still waits for the checksum before it can b
   const card = await receivedItem(document);
   stopCamera(document);
   assert.equal(findButton(card, '下载文件'), null, 'nothing can be downloaded before the check');
-  const chips = () => [...card.querySelectorAll('.chip')].map((chip) => squeezed(chip));
-  assert.deepEqual(chips(), ['未加密', '待核对']);
+  assert.deepEqual(chips(card), ['未加密', '待核对']);
   click(buttonNamed(card, '核对校验码'));
-  enterCheck(card, digest.slice(0, 4), digest.slice(-4));
+  enterCheck(card, ...Object.values(checkParts(sent.fingerprint)));
   click(buttonNamed(card, '确认'));
-  assert.deepEqual(chips(), ['未加密', '已核对']);
+  assert.deepEqual(chips(card), ['未加密', '已核对']);
   click(buttonNamed(card, '下载文件'));
   assert.deepEqual(new Uint8Array(await environment.downloads[0].arrayBuffer()), bytes);
 });
@@ -317,6 +417,7 @@ test('a forwarded item goes out the same way by default: with no passphrase unle
   await startCamera(device, { frames: sent.frames });
   const card = await receivedItem(document);
   stopCamera(document);
+  // Forwarding needs no check: what is forwarded is checked where it is received.
   click(buttonNamed(card, '转发'));
   const view = document.querySelector('#main .view');
   assert.equal(view.querySelector('.passfield').hidden, true, 'nothing is asked for');
@@ -330,6 +431,7 @@ test('a forwarded item goes out the same way by default: with no passphrase unle
   await startCamera(third, { frames: relayed.frames });
   const thirdCard = await receivedItem(third.document);
   stopCamera(third.document);
+  verifyWith(thirdCard, relayed.fingerprint);
   click(buttonNamed(thirdCard, '显示'));
   assert.equal(thirdCard.querySelector('textarea').value, MESSAGE);
   assert.equal(third.app.staging.list()[0].encrypted, false);
@@ -360,11 +462,30 @@ test('a transfer made by the first version of the page still arrives, with its p
   assert.deepEqual(app.staging.list()[0].bytes, encode(MESSAGE));
 });
 
+test('a transfer from an older sender is compared against the plain content hash, and says why', async (t) => {
+  // Before protocol version 2 the sending screen showed nothing but the content hash.
+  const { frames } = await manualFrames({ bytes: encode(MESSAGE), passphrase: OTHER_PASSPHRASE, version: 15, ecc: 'H', protocolVersion: 1 });
+  const device = openDevice();
+  t.after(() => device.environment.dispose());
+  const { app, document } = device;
+  await startCamera(device, { passphrase: OTHER_PASSPHRASE, frames: frames.map((text) => ({ canvas: codeCanvas(text) })) });
+  const card = await receivedItem(document);
+  stopCamera(document);
+  const contentHash = sha256Hex(encode(MESSAGE));
+  assert.equal(app.staging.list()[0].legacyCheck, true);
+  assert.equal(app.staging.list()[0].fingerprint, contentHash.toLowerCase());
+  click(buttonNamed(card, '核对校验码'));
+  const hint = card.querySelector('.verify .field__hint');
+  assert.ok(textIn(hint).includes('旧版本'), 'the page says the sending screen is an older one');
+  assert.ok(textIn(hint).includes('前8位和后8位'), 'and still asks for eight characters at each end');
+  verifyWith(card, fingerprintOf(contentHash));
+  assert.deepEqual(chips(card), ['已核对']);
+});
+
 test('a file read through the camera is checked against the other screen before it can be downloaded', async (t) => {
   const bytes = new Uint8Array(3000).map((_, i) => (i * 7 + 3) % 251);
   const file = new File([bytes], '钱包地址 备份.txt', { type: 'text/plain' });
   const sent = await sendFrom((device) => sendFile(device, file));
-  const digest = sha256Hex(bytes);
 
   const device = openDevice();
   t.after(() => device.environment.dispose());
@@ -377,35 +498,37 @@ test('a file read through the camera is checked against the other screen before 
   assert.ok(squeezed(card.querySelector('.item__title')).includes('钱包地址备份.txt'));
   assert.ok(squeezed(card.querySelector('.chip')).includes('待核对'));
   assert.equal(findButton(card, '下载文件'), null, 'nothing can be downloaded yet');
-  for (const part of [digest.slice(0, 8), digest.slice(-8)]) {
-    assert.ok(!page().includes(part), 'the checksum is not shown before it is checked');
+  const { head, tail } = checkParts(sent.fingerprint);
+  const pageText = () => squeeze(page()).toUpperCase();
+  for (const part of [head, tail]) {
+    assert.equal(pageText().includes(part), false, 'the check code is not in the page before it is checked');
   }
 
   // The check.
   click(buttonNamed(card, '核对校验码'));
   const confirm = buttonNamed(card, '确认');
   assert.equal(confirm.disabled, true, 'both halves are needed');
-  type(card.querySelector('input[aria-label="前 4 位"]'), 'zz!!');
-  assert.equal(card.querySelector('input[aria-label="前 4 位"]').value, '', 'only hexadecimal characters get through');
-  type(card.querySelector('input[aria-label="前 4 位"]'), 'AB');
-  assert.equal(confirm.disabled, true, 'four characters each');
-  type(card.querySelector('input[aria-label="后 4 位"]'), digest.slice(-4));
+  type(card.querySelector('input[aria-label="前 8 位"]'), 'zz!!');
+  assert.equal(card.querySelector('input[aria-label="前 8 位"]').value, '', 'only hexadecimal characters get through');
+  type(card.querySelector('input[aria-label="前 8 位"]'), 'AB');
+  assert.equal(confirm.disabled, true, 'eight characters each');
+  type(card.querySelector('input[aria-label="后 8 位"]'), tail);
   assert.equal(confirm.disabled, true);
-  type(card.querySelector('input[aria-label="前 4 位"]'), '0000');
+  type(card.querySelector('input[aria-label="前 8 位"]'), '00000000');
   assert.equal(confirm.disabled, false);
   click(confirm);
   assert.ok(squeezed(card.querySelector('.verify__status')).includes('校验不一致'));
-  assert.equal(card.querySelector('input[aria-label="前 4 位"]').value, '', 'the wrong entry is cleared for another try');
+  assert.equal(card.querySelector('input[aria-label="前 8 位"]').value, '', 'the wrong entry is cleared for another try');
   assert.equal(findButton(card, '下载文件'), null, 'a failed check still gives no download');
-  for (const part of [digest.slice(0, 8), digest.slice(-8)]) assert.ok(!page().includes(part));
+  for (const part of [head, tail]) assert.equal(pageText().includes(part), false);
 
-  enterCheck(card, digest.slice(0, 4).toLowerCase(), digest.slice(-4));
+  enterCheck(card, head.toLowerCase(), tail);
   click(confirm);
   assert.equal(card.querySelector('.verify'), null, 'the check is done with');
-  assert.ok(toasts(document).includes('校验一致：内容与发送端显示的校验码相符。'));
+  assert.ok(toasts(document).includes('校验一致：与发送端显示的校验码相符。'));
   assert.equal(app.staging.list()[0].verified, true);
   assert.ok(squeezed(card.querySelector('.chip')).includes('已核对'));
-  assert.equal(squeezed(card.querySelector('.fingerprint')), fingerprintOf(digest));
+  assert.equal(squeezed(card.querySelector('.fingerprint')), sent.fingerprint);
   assert.equal(document.activeElement, buttonNamed(card, '下载文件'), 'focus moves on to what comes next');
 
   // The download: the bytes as sent, under the sanitised name, forced to a byte stream.
@@ -416,6 +539,143 @@ test('a file read through the camera is checked against the other screen before 
   assert.deepEqual(new Uint8Array(await environment.downloads[0].arrayBuffer()), bytes);
   assert.deepEqual(document._followedLinks, [{ href: 'blob:stand-in/1', download: '钱包地址 备份.txt' }]);
   assert.deepEqual(document._commands, [], 'no legacy clipboard or command tricks');
+});
+
+test('a card goes with its item, and never hands out what has been zeroed', async (t) => {
+  const text = await sendFrom((device) => sendText(device, MESSAGE));
+  const bytes = new Uint8Array(300).map((_, i) => (i * 7 + 3) % 251);
+  const file = new File([bytes], '密钥备份.bin');
+  const bin = await sendFrom((device) => sendFile(device, file));
+  // Another text for the last part: a transfer this receiver has already had is recognised by
+  // its frames and not delivered a second time.
+  const AGAIN = '又一段文本，用来看清显示之后被清空的情形。';
+  const again = await sendFrom((device) => sendText(device, AGAIN));
+
+  const device = openDevice();
+  t.after(() => device.environment.dispose());
+  const { app, document, environment } = device;
+
+  // A text arrives, its check is opened, and the item is deleted from the staging area meanwhile.
+  await startCamera(device, text);
+  const card = await receivedItem(document);
+  stopCamera(document);
+  click(buttonNamed(card, '核对校验码'));
+  headerButton(document, 'btn-staging');
+  const remove = buttonNamed(document.querySelector('#layer-root .drawer .item'), '删除');
+  click(remove);
+  click(remove);
+  assert.equal(app.staging.count(), 0);
+  assert.equal(receivedItems(document).length, 0, 'the card went with its item');
+  assert.equal(card.isConnected, false);
+  press(document.activeElement, 'Escape');
+  // The form that was open is gone with the card: there is nothing left to type the right code into,
+  // and nothing is claimed or marked.
+  assert.equal(card.querySelector('.verify'), null, 'the open comparison went with the item');
+  assert.equal(card.childElementCount, 0, 'the card holds nothing at all');
+  assert.equal(app.staging.count(), 0);
+  assert.deepEqual(app.staging.list(), []);
+  assert.ok(!toasts(document).includes('校验一致：与发送端显示的校验码相符。'), 'no success is claimed for an item that is gone');
+
+  // A file arrives and is verified; deleted from the drawer afterwards, its card goes too, and
+  // its download button, pressed on the detached card, downloads nothing.
+  confirmPassphrase(document, bin.passphrase);
+  await scanCodes(device, bin.frames);
+  const fileCard = await receivedItem(document);
+  stopCamera(document);
+  verifyWith(fileCard, bin.fingerprint);
+  assert.ok(findButton(fileCard, '下载文件'));
+  headerButton(document, 'btn-staging');
+  const removeFile = buttonNamed(document.querySelector('#layer-root .drawer .item'), '删除');
+  click(removeFile);
+  click(removeFile);
+  assert.equal(app.staging.count(), 0);
+  assert.equal(fileCard.isConnected, false);
+  assert.equal(fileCard.childElementCount, 0, 'the card holds nothing more: no download button to press');
+  assert.ok(bytes.every((byte, i) => byte === ((i * 7 + 3) % 251)), 'the file the test sent is untouched: the page zeroed its own copy');
+  assert.equal(environment.downloads.length, 0);
+  await sleep(20);
+  assert.equal(environment.downloads.length, 0, 'a deleted item is not downloaded as zeros');
+  press(document.activeElement, 'Escape');
+
+  // A text shown, then its item cleared with all the rest: the plaintext leaves the page with the card.
+  confirmPassphrase(document, again.passphrase);
+  await scanCodes(device, again.frames);
+  const shown = await receivedItem(document);
+  stopCamera(document);
+  verifyWith(shown, again.fingerprint);
+  click(buttonNamed(shown, '显示'));
+  assert.equal(shown.querySelector('textarea').value, AGAIN);
+  app.staging.clear();
+  assert.equal(shown.isConnected, false);
+  assert.equal(document.querySelector('#main textarea'), null, 'nothing of the plaintext stays in the page');
+  // The card holds nothing more that could be pressed.
+  assert.equal(shown.querySelector('button, textarea'), null);
+  assert.deepEqual(environment.clipboard, []);
+});
+
+test('leaving the receive view gives up every transfer that has not arrived, keys and chunks with it', async (t) => {
+  const sent = await sendFrom((device) => sendText(device, '一段很长的内容，需要很多帧才能传完。'.repeat(30)));
+  const device = openDevice();
+  t.after(() => device.environment.dispose());
+  const { app, document, window } = device;
+  const givenUp = () => toasts(document).filter((toast) => toast.includes('已放弃1个未完成的接收')).length;
+
+  await startCamera(device, sent);
+  await waitFor(() => (app.receiver.pending()[0]?.receivedDataFrames ?? 0) >= 2, 'a few frames to arrive');
+  stopCamera(document);
+  const [pending] = app.receiver.pending();
+  assert.equal(pending.state, 'active');
+  assert.equal(app.hasWork(), true, 'a transfer in progress is work, wherever on the page it is');
+  assert.equal(asksBeforeLeaving(window), true, 'leaving the page now would lose it');
+  assert.ok(squeezed(document.querySelector('#main .progress')).includes('段'), 'and the page shows it');
+  const transfer = [...app.receiver._transfers.values()][0];
+  const chunk = [...transfer.chunks.values()][0];
+  assert.ok(chunk.some((byte) => byte !== 0));
+  assert.ok(transfer.keys.size > 0);
+
+  // The wipe button offers to destroy it, and says so.
+  headerButton(document, 'btn-wipe');
+  assert.ok(squeezed(overlay(document)).includes('未完成的接收'), 'the wipe says what it will destroy');
+  click(buttonNamed(overlay(document), '取消'));
+
+  // Back: the transfer is given up, with its keys and its decrypted chunks, and the page says so.
+  click(document.querySelector('#main .btn--back'));
+  assert.deepEqual(app.receiver.pending(), []);
+  assert.deepEqual(app.receiver.snapshot(), []);
+  assert.ok(chunk.every((byte) => byte === 0), 'the decrypted chunk is zeroed');
+  assert.equal(transfer.keys.size, 0, 'and the key let go');
+  assert.equal(app.hasWork(), false);
+  assert.equal(app.hasContent(), false);
+  assert.equal(asksBeforeLeaving(window), false);
+  assert.equal(givenUp(), 1, 'and the page says so');
+  headerButton(document, 'btn-wipe');
+  assert.equal(document.querySelectorAll('.dialog').length, 0, 'nothing is left to wipe');
+
+  // A wipe instead of leaving: nothing is said about giving up, and nothing is left either.
+  openReceive(device);
+  confirmPassphrase(document, sent.passphrase);
+  await scanCodes(device, sent.frames);
+  await waitFor(() => (app.receiver.pending()[0]?.receivedDataFrames ?? 0) >= 1, 'a frame to arrive');
+  stopCamera(document);
+  headerButton(document, 'btn-wipe');
+  click(document.querySelector('#layer-root .dialog .btn--danger'));
+  await waitFor(() => app.receiver.pending().length === 0 && squeezed(document.querySelector('#main h1')) === '把信息带进隔离的电脑', 'the wipe');
+  assert.equal(givenUp(), 1, 'a wipe says it wiped, and does not also say that a transfer was given up');
+  assert.ok(toasts(document).some((toast) => toast.includes('已清空全部内容')));
+
+  // An idle wipe covers a transfer left waiting as well.
+  openReceive(device);
+  confirmPassphrase(document, sent.passphrase);
+  await scanCodes(device, sent.frames);
+  await waitFor(() => (app.receiver.pending()[0]?.receivedDataFrames ?? 0) >= 1, 'a frame to arrive');
+  stopCamera(document);
+  const realNow = Date.now;
+  Date.now = () => realNow() + 16 * 60_000;
+  t.after(() => {
+    Date.now = realNow;
+  });
+  app._checkIdle();
+  assert.equal(app.receiver.pending().length, 0, 'destroyed once the time is up');
 });
 
 test('a code read from an image file is received without a camera', async (t) => {
@@ -434,7 +694,7 @@ test('a code read from an image file is received without a camera', async (t) =>
   const picker = view.querySelector('input[type=file]');
   assert.equal(picker.accept, 'image/*');
   assert.equal(picker.multiple, true);
-  const image = new File(['a picture of a code'], 'code.png', { type: 'image/png' });
+  const image = imageFile({ name: 'code.png', width: 640, height: 480 });
   environment.imageBitmaps.set(image, sent.frames[0].canvas);
   picker.files = [image];
   picker.dispatchEvent(new StandInEvent('change', { bubbles: true }));
@@ -442,14 +702,78 @@ test('a code read from an image file is received without a camera', async (t) =>
   assert.deepEqual(app.staging.list()[0].bytes, encode(MESSAGE));
 
   // An image without a code says so, instead of failing quietly.
-  const blank = new File(['a picture of nothing'], 'blank.png', { type: 'image/png' });
+  const blank = imageFile({ name: 'blank.png' });
   environment.imageBitmaps.set(blank, createCanvas());
   picker.files = [blank];
   picker.dispatchEvent(new StandInEvent('change', { bubbles: true }));
   await waitFor(() => notices(document).some((notice) => notice.includes('没有识别到二维码')), 'the empty-image notice');
   assert.equal(app.staging.count(), 1);
+  verifyWith(card, sent.fingerprint);
   click(buttonNamed(card, '显示'));
   assert.equal(card.querySelector('textarea').value, MESSAGE);
+});
+
+test('pictures that are too large, too many, or no pictures at all are skipped and counted, never decoded', async (t) => {
+  const device = openDevice();
+  t.after(() => device.environment.dispose());
+  const { document, environment } = device;
+  const view = openReceive(device);
+  const picker = view.querySelector('input[type=file]');
+  let decoded = 0;
+  const real = globalThis.createImageBitmap;
+  globalThis.createImageBitmap = async (...args) => {
+    decoded += 1;
+    return real(...args);
+  };
+  t.after(() => {
+    globalThis.createImageBitmap = real;
+  });
+
+  // A header bomb of a few dozen bytes, a file over the byte limit, something that is no picture,
+  // and more pictures than one choice may hold.
+  const many = Array.from({ length: 10 }, (_, i) => imageFile({ name: `${i}.png`, width: 8, height: 8 }));
+  for (const picture of many) environment.imageBitmaps.set(picture, createCanvas());
+  picker.files = [imageFile({ name: 'bomb.gif', type: 'image/gif', width: 20000, height: 20000, bytes: 29 }), new File(['not a picture'], 'notes.txt', { type: 'text/plain' }), ...many];
+  picker.dispatchEvent(new StandInEvent('change', { bubbles: true }));
+  await waitFor(() => buttonNamed(view, '识别二维码图片').disabled === false, 'the images to be dealt with');
+  const said = notices(document).join('|');
+  assert.ok(said.includes('已跳过1张过大的图片'), said);
+  assert.ok(said.includes('不是PNG、JPEG、GIF、BMP或WebP图片'), said);
+  assert.ok(said.includes('其余2张未处理'), said);
+  // Ten files were looked at: the bomb and the text file among them, both refused without being decoded.
+  assert.equal(decoded, 8, 'the bomb and the text file were never decoded');
+  assert.equal(receivedItems(document).length, 0);
+});
+
+test('an image read that is still running when the page is left ends there, and feeds nothing', async (t) => {
+  const sent = await sendFrom((device) => sendText(device, MESSAGE, { encrypted: false }));
+  const device = openDevice();
+  t.after(() => device.environment.dispose());
+  const { app, document, environment } = device;
+  const view = openReceive(device);
+  const picker = view.querySelector('input[type=file]');
+  const image = imageFile({ name: 'code.png' });
+  environment.imageBitmaps.set(image, sent.frames[0].canvas);
+  let release = null;
+  const real = globalThis.createImageBitmap;
+  globalThis.createImageBitmap = async (...args) => {
+    await new Promise((resolve) => (release = resolve));
+    return real(...args);
+  };
+  t.after(() => {
+    globalThis.createImageBitmap = real;
+  });
+  picker.files = [image, image];
+  picker.dispatchEvent(new StandInEvent('change', { bubbles: true }));
+  await waitFor(() => release !== null, 'the first picture to be begun');
+  // The page is left with the first picture still being decoded.
+  click(document.querySelector('#main .btn--back'));
+  release();
+  await sleep(100);
+  assert.equal(receivedItems(document).length, 0, 'nothing arrives on a page that was left');
+  assert.equal(app.staging.count(), 0);
+  assert.equal(app.hasWork(), false);
+  assert.equal(document.querySelector('#main h1') && squeezed(document.querySelector('#main h1')), '把信息带进隔离的电脑');
 });
 
 test('codes that belong to nobody, or to a newer protocol, are handled without harm', async (t) => {
@@ -465,8 +789,9 @@ test('codes that belong to nobody, or to a newer protocol, are handled without h
   assert.deepEqual(notices(document), [], 'a foreign code is ignored without a word');
 
   // The same code, with the bytes that name the protocol version and the key derivation changed.
+  // (Version 2 being the current one, the probe for "newer" is 3.)
   for (const [offset, value, expected] of [
-    [3, 0x02, '更新版本'],
+    [3, 0x03, '更新版本'],
     [4, 0x7f, '不支持的保护方式'],
   ]) {
     const frame = base45Decode(sent.frames[0].text);
@@ -605,7 +930,7 @@ test('the staging area keeps what arrived, forwards it under a new passphrase, a
   assert.equal(document.querySelector('.drawer'), null);
   assert.equal(document.activeElement, document.getElementById('btn-staging'));
 
-  // Deleting takes a second click, and zeroes what was held.
+  // Deleting takes a second click, and zeroes what was held. The card on the receive page goes too.
   headerButton(document, 'btn-staging');
   drawer = document.querySelector('#layer-root .drawer');
   cards = drawer.querySelectorAll('.item');
@@ -619,6 +944,7 @@ test('the staging area keeps what arrived, forwards it under a new passphrase, a
   assert.equal(app.staging.count(), 1);
   assert.ok(olderBytes.every((byte) => byte === 0), 'the buffer is zeroed');
   assert.equal(squeezed(document.querySelector('#layer-root .drawer')).includes('1项'), true);
+  assert.equal(receivedItems(document).length, 1, 'and its card left the receive page');
   assert.equal(newest.bytes.every((byte) => byte === 0), false, 'the other item is untouched');
 
   // Forwarding the rest: a new passphrase, and the staging item is read, not copied out.
@@ -647,6 +973,7 @@ test('the staging area keeps what arrived, forwards it under a new passphrase, a
   await startCamera(third, relayed);
   const card = await receivedItem(thirdDocument);
   stopCamera(thirdDocument);
+  verifyWith(card, relayed.fingerprint);
   click(buttonNamed(card, '显示'));
   assert.equal(card.querySelector('textarea').value, '第二段内容，经过同一个接收端。');
   assert.equal(thirdApp.staging.count(), 1);
@@ -671,6 +998,7 @@ test('the staging area keeps what arrived, forwards it under a new passphrase, a
   await waitFor(() => thirdApp.staging.count() === 0, 'the staging area to be emptied');
   assert.equal(overlay(thirdDocument), null, 'the drawer closes on an empty area');
   assert.equal(thirdDocument.getElementById('staging-count').hidden, true);
+  assert.equal(receivedItems(thirdDocument).length, 0, 'and the cards on the receive page went with it');
   headerButton(thirdDocument, 'btn-staging');
   assert.ok(squeezed(overlay(thirdDocument)).includes('暂留区是空的'));
 });
@@ -700,7 +1028,7 @@ test('settings change this page while it is open', (t) => {
   for (const [select, value, setting, expected] of [
     [wipe, '0', 'autoWipeMinutes', 0],
     [size, 'xl', 'qrSize', 'xl'],
-    [ecc, 'H', 'ecc', 'H'],
+    [ecc, 'M', 'ecc', 'M'],
     [protection, 'passphrase', 'protection', 'passphrase'],
     [interval, '400', 'intervalMs', 400],
   ]) {
@@ -717,10 +1045,10 @@ test('settings change this page while it is open', (t) => {
   const view = document.querySelector('#main .view');
   const selects = view.querySelectorAll('select');
   assert.deepEqual(
-    selects.map((select) => [select.getAttribute('aria-label'), select.value]),
+    [...selects].map((select) => [select.getAttribute('aria-label'), select.value]),
     [
       ['二维码尺寸', 'xl'],
-      ['纠错级别', 'H'],
+      ['纠错级别', 'M'],
       ['切换间隔', '400'],
     ],
   );

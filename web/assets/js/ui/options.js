@@ -23,6 +23,9 @@ export const INTERVAL_OPTIONS = [
   [700, 'opt.interval.700'],
 ];
 
+/** How long each frame stays on screen by default: the slowest setting, for cameras that need the time. */
+export const DEFAULT_INTERVAL_MS = INTERVAL_OPTIONS[INTERVAL_OPTIONS.length - 1][0];
+
 export const ECC_OPTIONS = [
   ['L', 'opt.ecc.L'],
   ['M', 'opt.ecc.M'],

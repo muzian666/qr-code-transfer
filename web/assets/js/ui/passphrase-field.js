@@ -63,6 +63,8 @@ export function createPassphraseField({
   const issue = h('p', { class: 'field-issue', role: 'alert' });
 
   const rowChildren = [input, eyeButton];
+  /** Everything on the field that can be operated. */
+  const controls = [input, eyeButton];
   if (generate) {
     const generateButton = button(t('pass.generate'), { size: 'sm', iconName: 'refresh' });
     generateButton.setAttribute('title', t('pass.generate.title'));
@@ -72,6 +74,7 @@ export function createPassphraseField({
       input.focus();
     });
     rowChildren.push(generateButton);
+    controls.push(generateButton);
   }
 
   const element = h(
@@ -182,6 +185,10 @@ export function createPassphraseField({
     },
     isRevealed() {
       return revealed;
+    },
+    /** Locks the field while the passphrase it holds is being used, and unlocks it after. */
+    setDisabled(disabled) {
+      for (const control of controls) control.disabled = Boolean(disabled);
     },
   };
 

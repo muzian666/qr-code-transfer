@@ -1,8 +1,15 @@
 /**
  * One received item: a text or a file, with the checksum check, copy or
  * download, forwarding to a new QR transfer, and deletion.
+ *
+ * A card is only a view of an item in the staging area. Every time it acts
+ * it asks the area for the item as it is now: an item deleted or cleared
+ * elsewhere has had its bytes zeroed, and a card must go with it rather than
+ * hand out zeros. Nothing shows where a transfer came from, so a text, like a
+ * file, stays out of sight until the checksum has been compared.
  */
 
+import { CHECK_CODE_CHARS } from '../protocol/checkcode.js';
 import { KIND } from '../protocol/message.js';
 import { downloadBytes } from './download.js';
 import { armedButton, button, clear, h, icon } from './dom.js';
@@ -18,28 +25,49 @@ export function createItemCard(app, entryId) {
   let unmask = null;
   let showVerify = false;
   let hashRevealed = false;
-  let optionalOpen = false;
+  /** Whether the item was verified the last time this card was drawn. */
+  let drawnVerified = null;
 
-  /** The user has compared the checksum with the sending screen. */
-  function onVerified() {
-    playTone('success');
-    app.staging.markVerified(entryId);
-    // The receive view does not re-render its cards by itself, so do it here:
-    // the download button only exists once the item is verified.
-    render();
-    // The form with its own message is gone with the re-render, so say it here.
-    app.toast(t('item.toast.verified'), 'ok');
-    element.querySelector('.item__actions .btn--primary')?.focus();
-  }
+  /** The item as it is stored now, or null once it has been deleted or cleared. */
+  const live = () => app.staging.get(entryId);
 
   function release() {
     if (unmask) unmask();
     unmask = null;
   }
 
+  /** The item is gone, and so is everything this card had drawn of it: the card leaves the page and holds nothing. */
+  function gone() {
+    release();
+    clear(element);
+    element.hidden = true;
+    element.remove();
+    return null;
+  }
+
+  /** Runs an action on the item as it is now; if it is gone, the card is taken away instead. */
+  function withEntry(action) {
+    return () => {
+      const entry = live();
+      if (!entry) return gone();
+      return action(entry);
+    };
+  }
+
+  /** The user has compared the checksum with the sending screen. */
+  function onVerified() {
+    // The item may have been deleted while the comparison was open.
+    if (app.staging.markVerified(entryId) === null) return gone();
+    playTone('success');
+    render();
+    // The form with its own message is gone with the re-render, so say it here.
+    app.toast(t('item.toast.verified'), 'ok');
+    element.querySelector('.item__actions .btn--primary')?.focus();
+  }
+
   function fingerprintRow(entry, { revealable }) {
-    const { head, tail } = fingerprintParts(entry.sha256);
-    const full = h('p', { class: 'hash', hidden: !hashRevealed }, formatHash(entry.sha256));
+    const { head, tail } = fingerprintParts(entry.fingerprint, CHECK_CODE_CHARS);
+    const full = h('p', { class: 'hash', hidden: !hashRevealed }, formatHash(entry.fingerprint));
     const row = h('div', { class: 'btn-row', style: { alignItems: 'center' } },
       h('span', { class: 'muted', style: { fontSize: '14px' } }, t('word.fingerprint')),
       h('span', { class: 'fingerprint', style: { fontSize: '18px', fontWeight: '700' } }, `${head} ···· ${tail}`),
@@ -54,18 +82,20 @@ export function createItemCard(app, entryId) {
   function render() {
     release();
     clear(element);
-    const entry = app.staging.get(entryId);
+    const entry = live();
     if (!entry) {
       element.hidden = true;
       return;
     }
+    drawnVerified = entry.verified;
+    element.hidden = false;
     const isFile = entry.kind === KIND.FILE;
     const title = isFile ? entry.name || t('kind.unnamed') : t('kind.text');
     const chips = [];
     // Nothing shows where an unencrypted item came from, so it is marked wherever it is listed.
     if (entry.encrypted === false) chips.push(h('span', { class: 'chip chip--warn' }, t('item.chip.unencrypted')));
     if (entry.verified) chips.push(h('span', { class: 'chip chip--ok' }, t('item.chip.verified')));
-    else if (isFile) chips.push(h('span', { class: 'chip chip--warn' }, t('item.chip.pending')));
+    else chips.push(h('span', { class: 'chip chip--warn' }, t('item.chip.pending')));
 
     const head = h(
       'div',
@@ -81,66 +111,70 @@ export function createItemCard(app, entryId) {
 
     const detail = h('div', { class: 'item__detail stack' });
     const actions = h('div', { class: 'item__actions' });
-    const forward = () =>
-      button(t('item.forward'), { size: 'sm', iconName: 'relay', onClick: () => app.forward(entry) });
+    const forward = () => button(t('item.forward'), { size: 'sm', iconName: 'relay', onClick: withEntry((item) => app.forward(item)) });
+    const verifyForm = () =>
+      createVerifyForm({ fingerprint: entry.fingerprint, legacy: entry.legacyCheck, onVerified, onMismatch: () => playTone('error') }).element;
+    const verifyToggle = () =>
+      button(showVerify ? t('item.verify.hide') : t('item.verify'), {
+        size: 'sm',
+        variant: 'primary',
+        iconName: 'hash',
+        onClick: () => {
+          showVerify = !showVerify;
+          render();
+          if (showVerify) element.querySelector('.verify input')?.focus();
+        },
+      });
 
     if (isFile) {
       if (entry.verified) {
         detail.append(fingerprintRow(entry, { revealable: true }));
         actions.append(
-          button(t('item.download'), { size: 'sm', variant: 'primary', iconName: 'download', onClick: () => downloadBytes(entry.bytes, entry.name || 'received.bin') }),
-          forward(),
-        );
-      } else {
-        if (showVerify) {
-          detail.append(
-            createVerifyForm({ sha256: entry.sha256, required: true, onVerified, onMismatch: () => playTone('error') }).element,
-          );
-        }
-        actions.append(
-          button(showVerify ? t('item.verify.hide') : t('item.verify'), {
+          button(t('item.download'), {
             size: 'sm',
             variant: 'primary',
-            iconName: 'hash',
-            onClick: () => {
-              showVerify = !showVerify;
-              render();
-              if (showVerify) element.querySelector('.verify input')?.focus();
-            },
+            iconName: 'download',
+            onClick: withEntry((item) => downloadBytes(item.bytes, item.name || 'received.bin')),
           }),
           forward(),
         );
+      } else {
+        if (showVerify) detail.append(verifyForm());
+        actions.append(verifyToggle(), forward());
       }
-    } else {
+    } else if (entry.verified) {
+      // The bytes are asked for every time they are shown or copied, and the
+      // card goes with the item once that is gone.
       const secret = createTextSecret({
-        bytes: entry.bytes,
+        bytes: () => live()?.bytes ?? null,
+        onGone: gone,
         onCopied: (ok) => app.toast(ok ? t('item.toast.copied') : t('item.toast.copyFailed'), ok ? 'ok' : 'warn'),
         onDecodeError: () => app.toast(t('item.toast.notText'), 'danger'),
       });
       unmask = app.addMask(() => secret.mask());
-      detail.append(secret.element);
-      if (!entry.verified) {
-        const disclosure = h(
-          'details',
-          { class: 'options' },
-          h('summary', { text: entry.encrypted === false ? t('item.verify.recommended') : t('item.verify.optional') }),
-          h('div', { style: { padding: '4px 16px 16px' } }, createVerifyForm({ sha256: entry.sha256, required: false, onVerified, onMismatch: () => playTone('error') }).element),
-        );
-        if (optionalOpen) disclosure.open = true;
-        disclosure.addEventListener('toggle', () => {
-          optionalOpen = disclosure.open;
-        });
-        detail.append(disclosure);
-      } else {
-        detail.append(fingerprintRow(entry, { revealable: true }));
-      }
+      detail.append(secret.element, fingerprintRow(entry, { revealable: true }));
       actions.append(forward());
+    } else {
+      if (showVerify) detail.append(verifyForm());
+      else detail.append(h('p', { class: 'field__hint' }, t('item.text.locked')));
+      actions.append(verifyToggle(), forward());
     }
 
-    actions.append(armedButton(t('item.delete'), t('item.deleteConfirm'), () => app.staging.remove(entry.id)));
+    actions.append(armedButton(t('item.delete'), t('item.deleteConfirm'), withEntry((item) => app.staging.remove(item.id))));
     element.append(head, detail, actions);
   }
 
   render();
-  return { element, refresh: render, release };
+  return {
+    element,
+    /** Catches up with the item. Redrawn only when what the card shows has changed, so that a comparison half typed is not reset. */
+    refresh() {
+      const entry = live();
+      if (!entry) return gone();
+      if (drawnVerified !== entry.verified) render();
+    },
+    /** Takes the card out of the page for good, with everything it held: called when the item is deleted or cleared. */
+    remove: gone,
+    release,
+  };
 }

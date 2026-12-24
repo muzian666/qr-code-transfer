@@ -6,7 +6,7 @@
  */
 
 import { buildIv, deriveIvPrefix, deriveNonceMask, seal, sha256 } from '../../web/assets/js/protocol/cipher.js';
-import { KDF_ID, KDF_IDS, buildFrame, buildHeader, encodeFrameText, nonceForIndex, plainNonceForIndex } from '../../web/assets/js/protocol/frame.js';
+import { KDF_ID, KDF_IDS, PROTOCOL_VERSION, buildFrame, buildHeader, encodeFrameText, nonceForIndex, plainNonceForIndex } from '../../web/assets/js/protocol/frame.js';
 import { deriveKeyBytes, importAesKey, passwordBytes } from '../../web/assets/js/protocol/kdf.js';
 import { KIND, dataPlaintextLength, encodeData, encodeManifest, encodeName, manifestPlaintextLength } from '../../web/assets/js/protocol/message.js';
 import { frameCapacity, planTransfer } from '../../web/assets/js/qr/capacity.js';
@@ -30,6 +30,8 @@ export async function manualFrames({
   // KDF_IDS.ARGON2ID_V1 makes the frames the way the first version of the page did;
   // KDF_IDS.NONE makes them unencrypted, as a sender without a passphrase does.
   kdfId = KDF_ID,
+  // 1 makes the frames the way every version before the check code covered the manifest did.
+  protocolVersion = PROTOCOL_VERSION,
 }) {
   const unencrypted = kdfId === KDF_IDS.NONE;
   const capacity = frameCapacity(version, ecc, { encrypted: !unencrypted });
@@ -66,7 +68,7 @@ export async function manualFrames({
     }
     if (padFill !== undefined) plain.fill(padFill, fieldsEnd);
     const nonce = unencrypted ? plainNonceForIndex(index) : nonceForIndex(index, nonceMask);
-    const header = buildHeader(salt, nonce, kdfId);
+    const header = buildHeader(salt, nonce, kdfId, protocolVersion);
     if (unencrypted) {
       frames.push(encodeFrameText(buildFrame(header, plain, capacity.frameBytes)));
     } else {

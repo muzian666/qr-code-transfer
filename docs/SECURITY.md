@@ -4,7 +4,7 @@
   <strong>English</strong> · <a href="SECURITY.zh-CN.md">简体中文</a>
 </p>
 
-This document explains what QR Transfer protects, how it protects it, what it can and cannot defend against, and gives the complete specification of version 1 of the transfer protocol, for audits and independent implementations. Usage and deployment are covered in the [README](../README.md).
+This document explains what QR Transfer protects, how it protects it, what it can and cannot defend against, and gives the complete specification of versions 1 and 2 of the transfer protocol, for audits and independent implementations. Usage and deployment are covered in the [README](../README.md).
 
 ## 1. Security goals
 
@@ -20,7 +20,7 @@ Transfer text or files between the source machine and the target machine such th
 | Integrity | Encrypted transfers: if any frame is altered, truncated, or replaced, the transfer never completes. Unencrypted transfers: altered content fails the SHA-256 comparison, which a forger could have recomputed |
 | No traces | The page stores nothing in the browser or on the server; a refresh destroys everything |
 | No network | Data travels only over the "screen → camera" optical channel |
-| Human confirmation | The receiver can confirm that "what was received is what the sender showed it was sending" |
+| Human confirmation | The receiver can confirm that "what was received is what the sender showed it was sending": the same content, under the same name, the same type and the same length |
 
 What it does **not** protect against is covered in [section 8](#8-known-limitations-and-residual-risk).
 
@@ -82,13 +82,15 @@ Every response carries a set of security headers:
 **Receiver**
 
 1. The camera reads QR text; the header is parsed, and frames are grouped into one transfer by transfer salt.
-2. An encrypted frame needs the key, which is derived the first time a salt appears (rate-limited); the frame is decrypted and
+2. An encrypted frame needs the key, which is derived the first time a salt appears (rate-limited, and one derivation at a time); the frame is decrypted and
    authenticated. An unencrypted frame needs no passphrase and is read as it is.
-3. Three consecutive authentication failures with no success mark the passphrase as wrong and prompt for re-entry.
+3. Three authentication failures in a row with no success mark the passphrase as wrong and prompt for re-entry. The key is kept all the same:
+   the frames that failed may have been forged, and the transfer's first real frame picks it up again and withdraws the report.
 4. Once the manifest and all data frames have arrived, the content is assembled and its length and SHA-256 compared; only on a match is it delivered.
-5. Files enter a "pending verification" state and can be downloaded only after the user types the check code shown on the sender.
+5. What is delivered, text or file, waits in "pending verification": nothing is shown, copied or downloaded until the user types the check code
+   shown on the sender, which covers the name, the type, the length and the content.
 
-## 5. The transfer protocol (version 1)
+## 5. The transfer protocol (versions 1 and 2)
 
 Multi-byte integers are big-endian throughout.
 
@@ -106,7 +108,7 @@ Decoding is strict: any character outside the alphabet is rejected. Both ends ru
 | Offset | Length | Field | Notes |
 | --- | --- | --- | --- |
 | 0 | 3 | `51 54 58` | Magic `"QTX"` |
-| 3 | 1 | `01` | Protocol version |
+| 3 | 1 | `02` | Protocol version. `02` is current; `01` is still read. The two differ in one thing only, the check code (section 7) |
 | 4 | 1 | `02` | KDF number, which says what protects the frame. `00`: nothing, the body is the plaintext. `02`: Argon2id (65536 KiB, t=3, p=1) with the passphrase first reduced to canonical form. `01`: the first version, the same Argon2id with the passphrase used verbatim as entered. See 5.3 |
 | 5 | 16 | Transfer salt | Random per transfer |
 | 21 | 4 | Frame nonce | See 5.4 |
@@ -126,6 +128,7 @@ frame bytes = ⌊chars × 2 / 3⌋        payload length = frame bytes − 41 wi
 
 For example, version 20, level M: `c = 669`, `chars = 970`, 646 frame bytes, 605 payload bytes with a passphrase and 621 without one.
 Version 10 / M gives 207 frame bytes and 166 payload bytes with a passphrase.
+Version 15, level H, the default: `c = 223`, `chars = 321`, 214 frame bytes, 173 payload bytes with a passphrase and 189 without one.
 
 ### 5.3 Keys and IV
 
@@ -257,20 +260,29 @@ Frames are grouped and checked the same way whichever kind they are:
 
 - Wrong magic or length under 46 bytes: treated as an unrelated QR code and silently ignored.
 - Unknown protocol version or KDF number: the user is told it comes "from a newer version" or is "unsupported"; no parsing is attempted.
-- Frames sharing a salt belong to one transfer; at most 6 transfers are tracked at a time.
+- Frames sharing a salt belong to one transfer; at most 6 transfers are tracked at a time. When the table is full, room is made first for a
+  transfer that is over, then for the oldest that has proved nothing yet (no authenticated frame, no content in the clear). Only when every
+  place is held by a transfer that has begun is a new one turned away, with a notice.
+- A transfer that has proved nothing is forgotten after two minutes without one of its frames; one that has begun, after fifteen. Nothing
+  then holds its key or its decrypted chunks.
 - The total frame count must be consistent throughout; the manifest may appear only at index 0; a data frame's index may not be 0;
   the first chunk may not exceed the content length; the padding must be all zeros.
-- A manifest declaring more than 64 MiB of content, or chunks accumulating beyond 64 MiB: abandoned.
+- A manifest declaring more than 64 MiB of content, or chunks accumulating beyond 64 MiB or beyond the manifest's length: abandoned.
+  The lengths are checked before a byte is copied, so a transfer that lies about its length ends as a failed one, never as a stuck one.
 - File names are sanitised before display and download: only valid UTF-8 is kept, control characters, bidirectional controls,
   and path separators are removed, leading dots and whitespace are stripped, and the name is capped at 120 characters.
 - When everything has arrived, the SHA-256 is recomputed and compared with the manifest; a mismatch destroys the content and reports an error.
 
 Encrypted frames (`01`, `02`) are additionally subject to:
 
-- Key derivation is capped at 8 per minute, so bystanders presenting forged codes cannot keep the machine busy with expensive computation.
-- Before a transfer has accepted an authenticated frame, a frame with another KDF number has the key derived for that number
-  (counted against the rate limit). After that the transfer is that number's for good (see below).
-- Three consecutive authentication failures with no success: the passphrase is declared wrong, the key is dropped, and re-entry awaited.
+- Key derivation is capped at 8 per minute and runs one at a time, whichever transfers ask, so bystanders presenting forged codes can neither
+  keep the machine busy with expensive computation nor pile up its 64 MiB blocks. The limit is looked at before anything of a transfer is touched.
+- A transfer keeps a key for each passphrase form a frame of its has asked for, so a frame claiming the other form never costs it the key that works.
+  Once a transfer has accepted an authenticated frame it is that kind of transfer for good, and frames of another form are not read at all.
+- Three authentication failures in a row with no success: the passphrase is reported wrong, once. The key stays, and no second derivation
+  is made for the same passphrase: the frames that failed may have been forged by someone who photographed the salt, and the first frame that
+  really belongs to the transfer opens with the key that is there, withdraws the report, and the transfer goes on. A new passphrase
+  is derived as before.
 - A frame that passes authentication but breaks any of the structural rules above voids the whole transfer: it has proved it belongs
   to the transfer, so something is wrong with the transfer itself.
 
@@ -307,7 +319,7 @@ mix32(deadbeef)  2a2acaf2
 
 Both Argon2id results were checked against `golang.org/x/crypto/argon2`; the mask was checked against OpenSSL's AES-256-GCM.
 
-One whole frame: text `interop test vector` (19 bytes), QR version 10, error correction M (207 frame bytes, 311 characters),
+One whole frame, protocol version 1: text `interop test vector` (19 bytes), QR version 10, error correction M (207 frame bytes, 311 characters),
 KDF number `02`, with the passphrase and salt above.
 
 ```
@@ -327,13 +339,38 @@ e4c78fa0daf623e64017261498f44ae2e8d31c020ab6371841a9438df7795e0b
 Because frames carry no random padding, this frame is fully deterministic. The tests rebuild it step by step from the rules
 in this section, using OpenSSL alone, and feed it to the receiver.
 
+The same frame as protocol version 2, the current one: byte 3 is `02`. It is part of the authenticated data, so the tag and the
+ciphertext after the first block differ; the plaintext is the same.
+
+```
+frame SHA-256    2fd21638473e798aba4a1f6dafadeb6e70d7d8ffeb23641372d0ea9618f47b93
+
+frame (hex)
+5154580202000102030405060708090a0b0c0d0e0f6a61e4b89a409bf707b0de
+55e4ae4ac6e6568cd023f0e63086eb8fff5cde5debc29aff091c31a0db82693e
+bd55f0b2a25ee8c8a09e5d0c6657cd9afded53c7015954bd533d666df48c0660
+f5a8c0a5541bb56e93af330175516d0b7432cf608f6bc48414d5403b0cae4f59
+e5421286d6b8ee9430f4465856c4a0d29114d943433828b1dbeebe264c13711b
+e4c78fa0daf623e64017261498f44ae2e8d31c020ab6371841a9438df7795e29
+16fe2d60de4378784d3555c4087eb0
+```
+
+The check codes of this content (section 7), rebuilt from the rule with OpenSSL's SHA-256 alone:
+
+```
+as a text (19 bytes, no name)        f702bd830a60c09dcc29fc6b6631e9d13724114e575af49433269ea55dfe9a23
+as a file named manual.bin           bcd1a691f8a238f59ff79adfd6a27e7d89f181cf83f1bca2b64538cd754bd64c
+```
+
 The same text as an unencrypted frame: QR version 10, error correction M (207 frame bytes, 311 characters), KDF number `00`,
 the same salt. There is nothing to compute: the header says that there is no key, the nonce is the frame index `0`, and the
-manifest frame's plaintext follows as it is, padded with zeros.
+manifest frame's plaintext follows as it is, padded with zeros. Protocol version 1 first, then version 2, which differs in byte 3 only
+(and, nothing being encrypted, in nothing else).
 
 ```
 content SHA-256  893172dfdcad692fac4bece098717fc451d4da2e054b694bc8e64f0c67361336
-frame SHA-256    262e6f2cadd684c7e19cd67956905ea30b9c595cd9416856cb35dfe6577adeee
+frame SHA-256    262e6f2cadd684c7e19cd67956905ea30b9c595cd9416856cb35dfe6577adeee   (version 1)
+                 58936e5f51aa3e6f512c3938e3c071f64e86572892aebcf3ccb3d75bc6ab71f5   (version 2)
 
 frame (hex)
 5154580100000102030405060708090a0b0c0d0e0f0000000000000001000100
@@ -391,31 +428,59 @@ and a 554-byte text are identical in every observable part, and no frame reveals
 **Nonces are never reused.** Each frame index maps to exactly one plaintext, and `mix32` is a bijection, so no two frames in a
 transfer share a nonce; the mask derivation uses a reserved spot in the IV space. This is a precondition of GCM security, and the
 tests include a dedicated case: looping a transfer larger than the cache repeatedly must leave every frame byte-for-byte unchanged,
-with one ciphertext per nonce.
+with one ciphertext per nonce. When the sender changes the QR size or the error-correction level while the codes are shown, the
+frames are cut differently, so the same frame indices would carry other plaintexts: the page therefore makes the new frames a new
+transfer, with a new salt and a new key, rather than ever numbering twice under one key.
+
+**The check code covers the manifest, not only the content.** In an encrypted transfer the manifest frame is authenticated like any
+other, so no one without the passphrase can change the name or the type. Someone *with* the passphrase — a relay that has read the
+codes, or anyone at all in an unencrypted transfer — can seal whatever manifest they like: the same content under another name, or
+as a text instead of a file. The AEAD cannot tell, and the content hash is the same. The only thing that can is the person at the
+receiver, so the number they compare is made from the name, the type, the length and the content together (section 7), and nothing
+received can be shown or downloaded until they have compared it.
 
 ## 7. Human verification of the check code
 
-The receiver never displays a received hash on its own; the user must look at the **sender's** screen and type the check code
-shown there (the first and last 4 hex digits of the SHA-256). The hash comes first, the typing second, so "copying the receiver's
-number" is impossible.
+The receiver never displays the check code of its own; the user must look at the **sender's** screen and type the code shown
+there, its first and last 8 hex digits. The code comes first, the typing second, so "copying the receiver's number" is impossible.
 
-What it guarantees: what the receiver decrypted hashes identical to what the sender originally read in.
-This step guards against scanning the wrong transfer, assembling frames from an old session, and errors in transit.
-For a transfer that was not encrypted it is the only thing that ties the content to the sender, so the page recommends it there,
-and still requires it before a file can be downloaded.
+```
+hash        = SHA-256(content)
+check code  = SHA-256("QRT check code v2" ‖ type ‖ length ‖ name length ‖ name ‖ hash)
+```
+
+The type is one byte (1 text, 2 file), the length eight bytes big-endian, the name length two bytes big-endian and the name exactly
+as it travels in the manifest frame; a text has no name. It depends on nothing but what the transfer is: the same file sent with or
+without a passphrase, at another QR size or through another hop under its own name, has the same check code.
+
+What it guarantees: that the transfer on the receiver's screen is the one on the sender's — the same content, under the same name,
+the same type and the same length. This step guards against scanning the wrong transfer, assembling frames from an old session, errors
+in transit, and a relay that re-seals the frames with another manifest. For a transfer that was not encrypted it is the only thing
+that ties the content to the sender. The page requires it for everything that arrives, text as much as files: until the code has been
+typed and found to match, nothing is shown, copied or downloaded.
+
+Eight characters at each end are 64 bits. To pass as a given transfer with other content, a forger must find a content whose check
+code has the same two ends, which takes about 2⁶⁴ attempts. Before protocol version 2 the code was the content hash itself and four
+characters at each end were asked for, 32 bits, minutes of work on one machine.
+
+Transfers of protocol version 1 have no such code: their sending screen showed the content hash, and nothing more. For them the
+receiver asks for the first and last 8 characters of that hash, and says under the entry fields that the sending screen is an older
+one whose full SHA-256 has to be opened to read them. Such a transfer's check covers its content only.
 
 What it does **not** guard against:
 
 - A sender that is itself compromised. The QR codes and the check code on its screen change together, and the receiver cannot tell.
-- An attacker free to choose the content. The first and last 4 hex digits give 32 bits; finding a different content with the same
-  first and last 4 digits takes about 2³² tries. For high-value content, expand both ends' full SHA-256 and compare group by group.
+- A sending screen of protocol version 1: its code does not cover the name, the type or the length.
+- For high-value content, expand the full code on both ends and compare group by group; 64 bits is a bound on the work of forging
+  another content, not on the work of a state.
 
 ## 8. Known limitations and residual risk
 
 1. **By default nothing is encrypted.** The page sends in the clear unless a passphrase is asked for. A bystander who photographs
    the screen reads everything: content, file name, length, and order. Anyone who can show a code to the receiver's camera can put
    their own content into its staging area; it is marked "not encrypted", but otherwise received like anything else. The SHA-256
-   in the manifest is no defence, since the forger computes it too. The check code compared with the sender's screen is.
+   in the manifest is no defence, since the forger computes it too. The check code compared with the sender's screen is, and it is
+   asked for before anything is shown.
    For content that must stay secret, or must certainly have come from you, choose a passphrase.
 2. **Passphrase strength decides everything, in an encrypted transfer.** Strength estimation is heuristic; it cannot recognise dictionary words or names.
    Use the page's one-time passphrases (about 79 bits). A leaked passphrase means the whole transfer's content leaks, and there is
@@ -435,7 +500,7 @@ What it does **not** guard against:
 3. **No replay protection.** If a passphrase is reused, previously recorded frames can be replayed verbatim, and the receiver
    will accept them as that original content. One-time passphrases are the defence against replay.
 4. **The frame count is public.** Anyone who watches one loop can count how many QR codes a transfer has, learning which band
-   the content size falls into (about 554 bytes of granularity at the default settings). This is inherent to looping frames of
+   the content size falls into (about 120 bytes of granularity at the default settings). This is inherent to looping frames of
    fixed length.
 5. **Frame order is hidden, not encrypted** — in an encrypted transfer. The mask is 32 bits; someone holding every frame can brute-force it in about 2³²
    operations and recover the indices. Order itself carries no content, but if that is unacceptable, the protocol must change.
@@ -451,18 +516,36 @@ What it does **not** guard against:
 10. **The Argon2id module has not been audited by Cure53.** @noble/hashes' 2022 audit does not cover the argon2 module.
     This project checked it against RFC 9106 test vectors and Go's independent implementation, which is no substitute for an audit.
 11. **No independent third-party security audit has been performed.**
+12. **The built-in decoder runs on the page's own thread.** Where the browser has no native `BarcodeDetector`, the page decodes with
+    jsQR, synchronously: the page cannot react while a frame is being read. A patterned picture — fine stripes, a checkerboard — takes
+    the decoder far longer than any photograph of a code. The page bounds this rather than removing it: an image is measured from its
+    header and refused before decoding if it is over 80 megapixels or 64 MB or not a PNG, JPEG, GIF, BMP or WebP; it is read at a
+    modest width first and not read wider when that first read was slow and found nothing; at most 10 images are read from one choice;
+    and after a slow camera frame the scanner pauses for as long as the frame took, so the page keeps its share of the time. One hostile
+    image or camera scene can still hold the page for a moment of about a second. Moving the decoder into a Web Worker would remove
+    that; the deployment's content security policy forbids workers (`worker-src 'none'`), and the page keeps that promise instead.
 
 ## 9. The page's data lifecycle
 
 - **In memory, and only in memory.** No cookies, localStorage, sessionStorage, IndexedDB, Cache Storage, or Service Worker,
   and the page never uses the File System Access API either. Tests read the source and check these one by one.
 - **Masked by default.** Passphrases and received text are masked by default; switching to another window or tab re-masks them.
+  A received text is not in the page at all until its check code has been compared.
 - **Auto-wipe.** 15 minutes of inactivity destroys everything by default (with a 1-minute warning); never fires mid-transfer
   or mid-scan.
-- **Leave protection.** With content in the staging area or input in progress, refreshing and closing the page ask first.
-  A lone passphrase does not count as "work" and does not prompt.
+- **Leave protection.** With content in the staging area, input in progress, or a transfer partly received, refreshing and closing
+  the page ask first. A lone passphrase does not count as "work" and does not prompt.
 - **Destruction means zeroing.** Deleting or clearing staging items overwrites their byte buffers with zeros; items still being
   read by a forwarding session are zeroed once no longer read. Leaving the page (`pagehide`) destroys everything likewise.
+- **Nothing waits behind another page.** A transfer that has not arrived holds a key and decrypted content. Leaving the receive
+  page forgets every such transfer at once — keys, decrypted chunks and the passphrase — and says so; a wipe covers them too. On the
+  receive page itself they are forgotten two minutes (before anything is proved) or fifteen minutes (after) without one of their frames.
+- **Cards follow their items.** What lists a received item reads it from the staging area each time it acts. An item deleted or
+  cleared elsewhere takes its card with it: no download, copy or display can hand out the zeroed buffer, and a comparison made for an
+  item that is gone claims nothing.
+- **Nothing starts from under the operator.** Preparing a transfer (a key derivation, a file read) locks the sending form, and the
+  transfer is built from a copy of the content that nothing else can wipe. Leaving or wiping the page meanwhile throws the late
+  result away; it is never shown, and never marked as work on the page it left.
 - **Settings are not saved.** Every setting lasts only for the current page visit.
 
 ## 10. Deployment hardening
@@ -478,12 +561,21 @@ What it does **not** guard against:
 
 ## 11. Verification
 
-**Automated tests** (`make test`): 147 Node cases and 9 Go cases, including
+**Automated tests** (`make test`): 180 Node cases and 9 Go cases, including
 
 - Protocol, both kinds of transfer: round trips, out-of-order frames, duplicates, unrelated QR codes mixed in; flipping any single byte
-  of an encrypted frame means it is never accepted as that frame; forged manifests, chunks, lengths, and padding; looping a transfer
-  larger than the cache repeatedly leaves every frame byte-for-byte unchanged; frames rebuilt from the written specification alone,
-  encrypted with OpenSSL and unencrypted with nothing at all, are accepted by the receiver.
+  of an encrypted frame means it is never accepted as that frame; forged manifests, chunks, lengths, and padding; a transfer that lies
+  about its length ends as a failed one and never as a stuck one; looping a transfer larger than the cache repeatedly leaves every frame
+  byte-for-byte unchanged; frames rebuilt from the written specification alone, encrypted with OpenSSL and unencrypted with nothing at
+  all, of protocol versions 1 and 2, are accepted by the receiver.
+- The receiver against stray and forged codes: six waiting transfers do not lock a seventh out, the oldest that has proved nothing makes
+  room; three frames forged under a transfer's own salt are reported once and the real frames clear the report with one derivation in
+  all; keys are derived one at a time; a frame of the other passphrase form never costs a transfer its working key, whether the budget
+  refuses it or not; a transfer with no frame for two minutes (or fifteen, once begun) is forgotten; `lock()` zeroes the chunks and lets
+  go of the keys of what has not arrived, and keeps what has.
+- The check code: rebuilt from the written rule with OpenSSL's SHA-256 alone and pinned; the name, the type and the length each change
+  it; the same file has the same code with or without a passphrase and at another QR size; at the page, a transfer re-sealed as a text
+  fails the comparison with the real sending screen.
 - Unencrypted frames: they are read without any passphrase and carry the 16 bytes the tag would have taken; a frame that does not
   hold together is dropped and spoils nothing; an authenticated frame fixes the kind of its transfer, so a forged unencrypted frame
   can neither be read into an encrypted one nor keep it from arriving; an encrypted frame shown under the salt of an unencrypted
@@ -493,15 +585,35 @@ What it does **not** guard against:
   sent, a confirmed one arrives as usual; a transfer is sent unencrypted only when the caller says so.
 - Interface: the sending page opens with no passphrase chosen, says what that means, and brings the passphrase back on request; the
   choice lasts for the page and follows the settings dialog; the sending screen and the received item both say when a transfer was
-  not encrypted; such a file still waits for the checksum.
+  not encrypted; nothing received, text or file, is shown, copied or downloaded before its check code is compared, and eight
+  characters at each end are asked for; the sending page opens on the defaults for an ordinary camera; the frame interval, QR size and
+  error-correction level change while the codes are shown, the new frames reassembling the content under the same passphrase; leaving
+  the sending page while a transfer is prepared or a file read throws the late result away; leaving the receive page gives up what has
+  not arrived and says so, a wipe and the idle timer cover it; a card goes with its item and never hands out zeroed bytes; a transfer
+  from an older sender is compared against the plain content hash and says so.
 - QR codes: the capacity table agrees with the encoder for all 160 version × error-correction combinations; real encode-then-decode
   round trips; decoding with noise.
+- Images and the camera: the pixel size is read from the header of PNG, JPEG, GIF, BMP and WebP files and of nothing else; a picture is
+  refused before it is decoded when it is too large, over the byte limit or no picture; ten files are looked at from one choice and the
+  rest are counted; the built-in decoder reads a picture small first and gives up on one that took long to say nothing, while a code too
+  fine for the small read is still found at full width; after a slow camera frame the scanner pauses.
 - Passphrase normalisation and strength estimation, Argon2id's RFC test vectors, and checks that the page stores nothing,
   contacts no network, dynamically evaluates no code, and uses no weak randomness.
 - Go: the static server's status codes and response headers; the embedded content is complete and byte-for-byte identical to the
   source directory.
 
-**Real browser** (Chromium-based, build of 2026-12-21): the sending page opened with "not encrypted" chosen, and one click brought
+**Real browser, build of 2026-12-24** (Chromium-based in-app browser, camera simulated by a canvas-fed stream): the sending page opened on
+the new defaults; on the sending screen the interval, QR size and error-correction level were changed while the codes were shown, the
+size and the level re-planning the frames (14, then 4, then 2) with the check code unchanged; the code was measured at 4, 3 and 2 device
+pixels per module in 1280×800, 1366×768 and 1024×600 windows, never overlapping the title bar or the foot; a 14-frame unencrypted text
+arrived on a second page in 5 seconds and its card offered nothing but the comparison, a wrong first half was refused, the sender's
+code typed in lower case passed, and "Show" gave exactly what was sent; deleting the item took its card and the text displayed on it off
+the page; a transfer left at 4 of 6 frames was given up with a notice and "Wipe" found nothing afterwards. The browser run caught two
+layout faults that the stand-ins cannot see — the code overlapping the check code, and shrinking to one pixel per module on a short
+window — both fixed and measured again. Encrypted transfers, image files and Firefox's decoder were not exercised in the browser on
+this build; the first two are covered by the automated tests.
+
+**Real browser, build of 2026-12-21** (Chromium-based): the sending page opened with "not encrypted" chosen, and one click brought
 the passphrase back and another took it away; a single-frame text sent that way arrived in 1.9 seconds and a 7-frame one in 2.2
 seconds with nothing typed on the receiver, character for character identical, its frames carrying KDF number `00` with the text
 readable straight out of the code; the sending screen showed the notice instead of a passphrase and the received item was marked
@@ -527,8 +639,8 @@ only); the systemd service on a real Ubuntu host; real clipboard writes.
 
 ## 12. Protocol versioning and compatibility
 
-The frame header carries a protocol version (`01` now) and a KDF number (`02` for newly produced encrypted frames, `00` for unencrypted
-ones, `01` still accepted); the manifest carries a hash algorithm number (`01` = SHA-256 now). On unknown values, the receiver asks
+The frame header carries a protocol version (`02` now, `01` still read) and a KDF number (`02` for newly produced encrypted frames, `00` for
+unencrypted ones, `01` still accepted); the manifest carries a hash algorithm number (`01` = SHA-256 now). On unknown values, the receiver asks
 the user to upgrade rather than guessing at their meaning.
 
 - Changing the frame layout, the plaintext format, the nonce rules, or the padding rules (the padding content included) requires
@@ -536,6 +648,11 @@ the user to upgrade rather than guessing at their meaning.
 - Changing what protects the frames — the key derivation function, its parameters, or the form of the passphrase before derivation,
   or having no key at all — requires a new **KDF number**; old numbers keep being accepted, so after a receiver upgrades, senders
   that have not upgraded can still send in.
+
+The move from protocol version 1 to 2 changed none of the bytes' meaning: it marked a change in what the **check code** on the sending
+screen is made from (section 7), which the receiver has to know to ask for the right one. A version 1 receiver shown version 2 frames
+says that they come from a newer version; a version 2 receiver shown version 1 frames asks for the plain content hash, as the old
+screen showed it.
 
 The KDF number moving from `01` to `02`, and the number `00` for frames with no key, are of the latter kind. For behaviour when
 the two ends' versions differ, see the README's [version compatibility](../README.md#version-compatibility).

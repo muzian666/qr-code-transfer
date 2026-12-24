@@ -1128,7 +1128,13 @@ a {
 .stage__foot {
   display: grid;
   justify-items: center;
-  gap: 10px;
+  gap: 8px;
+  max-width: 760px;
+  /* On a short window the foot scrolls and the code keeps a minimum size of its own. */
+  max-height: calc(100vh - 248px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  margin: 0 auto;
   padding: 8px 16px 20px;
 }
 
@@ -1136,6 +1142,17 @@ a {
   display: grid;
   justify-items: center;
   gap: 2px;
+}
+
+.check__head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.check__head .btn {
+  padding: 2px 10px;
+  font-size: 12px;
 }
 
 .check small {
@@ -1167,6 +1184,40 @@ a {
   flex-wrap: wrap;
   justify-content: center;
   gap: 8px;
+}
+
+/* The QR settings, changed while the codes are shown. */
+.stage__options {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px 18px;
+}
+
+.stage__option {
+  display: grid;
+  gap: 4px;
+  color: var(--stage-ink-2);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-align: center;
+}
+
+.stage .select {
+  width: auto;
+  min-width: 150px;
+  height: 36px;
+  border-color: var(--bar-line);
+  background-color: rgba(255, 255, 255, 0.06);
+  color: var(--stage-ink);
+  font-size: 14px;
+  letter-spacing: normal;
+  text-align: left;
+}
+
+.stage .select:disabled {
+  opacity: 0.6;
 }
 
 .stage .btn {
@@ -1420,10 +1471,11 @@ a {
 }
 
 .verify__part .input {
-  width: 6.5em;
+  width: 9.5em;
   height: 46px;
+  padding: 0 8px;
   text-align: center;
-  font-size: 20px;
+  font-size: 18px;
   font-weight: 700;
   text-transform: uppercase;
 }

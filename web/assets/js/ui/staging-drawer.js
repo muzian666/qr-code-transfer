@@ -42,8 +42,7 @@ export function openStaging(app) {
         const live = new Set(items.map((entry) => entry.id));
         for (const [id, card] of cards) {
           if (live.has(id)) continue;
-          card.release();
-          card.element.remove();
+          card.remove();
           cards.delete(id);
         }
 

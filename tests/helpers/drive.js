@@ -11,6 +11,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { after } from 'node:test';
 
 import { App } from '../../web/assets/js/ui/app.js';
 import { createDecoder } from '../../web/assets/js/qr/decode.js';
@@ -25,13 +26,30 @@ await import('../../web/vendor/jsQR.js');
 
 export const PAGE = readFileSync(new URL('../../web/index.html', import.meta.url), 'utf8');
 
-/** How fast the codes change on the sending screen. The page's default is 250 ms. */
+/** How fast the codes change on the sending screen in tests. The page's default is 700 ms, far too slow to wait for. */
 export const FRAME_INTERVAL_MS = 15;
 
 /** The shape of a generated one-time passphrase. */
 export const GENERATED = /^[A-HJ-NP-Z2-9]{4}(-[A-HJ-NP-Z2-9]{4}){3}$/;
 
+/** Characters of the check code typed at each end, as the page asks for. */
+export const CHECK_CHARS = 8;
+
 // ----- a device -----------------------------------------------------------------
+
+/** The pages a test file has open, each with the function that closes it. */
+const openPages = new Set();
+
+// A page a test forgot to close would keep its timers, and the worker would never finish: they are
+// closed here instead, and the lapse is reported rather than hidden.
+after(() => {
+  const left = [...openPages];
+  for (const close of left) close();
+  openPages.clear();
+  if (left.length > 0) {
+    throw new Error(`${left.length} page(s) were opened by a test and never closed: dispose() the environment, on the failing path too`);
+  }
+});
 
 /** A fresh device: the real page document, with the application started on it. */
 export function openDevice({ insecure = false } = {}) {
@@ -50,6 +68,16 @@ export function openDevice({ insecure = false } = {}) {
     statusline: document.getElementById('statusline'),
   });
   app.start();
+  // The page stops with its environment, as it does on pagehide: a camera or a transfer it has
+  // running must not outlive the globals it runs on, nor schedule anything after they are gone.
+  const dispose = environment.dispose;
+  const close = () => {
+    openPages.delete(close);
+    dispose();
+  };
+  environment.onDispose(() => app._destroy());
+  environment.dispose = close;
+  openPages.add(close);
   return { app, document, window: environment.window, environment };
 }
 
@@ -131,9 +159,15 @@ export async function waitFor(read, label, timeoutMs = 15_000) {
 
 export const sha256Hex = (bytes) => createHash('sha256').update(bytes).digest('hex').toUpperCase();
 
-/** `ABCD ···· 1234`, as both screens show a checksum. */
+/** `ABCD1234 ···· WXYZ5678`, as both screens show a check code. */
 export function fingerprintOf(hex) {
-  return `${hex.slice(0, 4)}····${hex.slice(-4)}`;
+  return `${hex.slice(0, CHECK_CHARS)}····${hex.slice(-CHECK_CHARS)}`;
+}
+
+/** The two halves of a check code as a sending screen shows it, to be typed on the receiving one. */
+export function checkParts(screenCode) {
+  const [head, tail] = screenCode.split('····');
+  return { head, tail };
 }
 
 // ----- the sending screen ------------------------------------------------------------
@@ -157,39 +191,66 @@ function snapshot(canvas) {
 /**
  * Watches the sending screen until the planned number of different codes has
  * been seen, and returns each with the frame text it decodes to.
+ *
+ * Every frame the screen draws is kept as it was drawn, so that none is missed
+ * between two looks at the screen. Looking by the clock is a lottery: the
+ * reader and the screen run at about the same pace, and on a busy machine the
+ * last few frames can stay unseen for a long time.
  */
 export async function readTheScreen(document) {
   const decoder = createDecoder();
   const counter = squeezed(document.querySelector('.stage__counter'));
   const planned = counter.startsWith('共') ? 1 : Number(counter.split('/')[1].match(/\d+/)[0]);
   const frames = new Map();
-  const lastSeen = new Map();
-  await waitFor(
-    async () => {
-      for (const canvas of document.querySelectorAll('.stage__canvas')) {
-        if (canvas.hidden) continue;
-        const mark = signature(canvas);
-        if (lastSeen.get(canvas) === mark) continue;
-        lastSeen.set(canvas, mark);
-        const [text] = await decoder.scan(canvas, { maxWidth: 2000 });
-        if (text && !frames.has(text)) frames.set(text, snapshot(canvas));
-      }
-      return frames.size === planned;
-    },
-    `${planned} codes on the sending screen`,
-  ).catch((error) => {
-    throw new Error(`${error.message} (seen ${frames.size})`);
-  });
+  const drawn = [];
+  const contexts = [];
+  for (const canvas of document.querySelectorAll('.stage__canvas')) {
+    const context = canvas.getContext('2d');
+    if (!('kept' in context)) {
+      const drawImage = context.drawImage;
+      context.kept = null;
+      context.drawImage = function (...args) {
+        drawImage.apply(this, args);
+        if (this.kept !== null) this.kept.push(snapshot(canvas));
+      };
+    }
+    context.kept = drawn;
+    contexts.push(context);
+  }
+  try {
+    await waitFor(
+      async () => {
+        while (drawn.length > 0) {
+          const canvas = drawn.shift();
+          const [text] = await decoder.scan(canvas, { maxWidth: 2000 });
+          if (text && !frames.has(text)) frames.set(text, canvas);
+        }
+        return frames.size === planned;
+      },
+      `${planned} codes on the sending screen`,
+    ).catch((error) => {
+      throw new Error(`${error.message} (seen ${frames.size})`);
+    });
+  } finally {
+    for (const context of contexts) context.kept = null;
+  }
   return { planned, frames: [...frames].map(([text, canvas]) => ({ text, canvas })) };
 }
 
-/** Waits for the sending screen and reads everything it shows. */
+/** Waits for the sending screen and reads everything it shows. `fingerprint` is the check code as the screen shows it, `checkCode` the whole of it. */
 export async function finishSending(device) {
   const { document } = device;
   await waitFor(() => document.querySelector('.stage') && squeezed(document.querySelector('.stage__counter')), 'the sending screen');
   const { planned, frames } = await readTheScreen(document);
+  // The whole check code is on the screen on request; it is read that way and hidden again.
+  const toggle = document.querySelector('.stage__foot .btn--ghost');
+  click(toggle);
+  const checkCode = squeezed(document.querySelector('.stage .hash'));
+  click(toggle);
   return {
     frames,
+    planned,
+    checkCode,
     fingerprint: squeezed(document.querySelector('.check .fingerprint')),
     screen: {
       title: squeezed(document.querySelector('.stage__title')),
@@ -197,6 +258,20 @@ export async function finishSending(device) {
       counter: squeezed(document.querySelector('.stage__counter')),
     },
   };
+}
+
+/** Types the two halves of a check code as a sending screen shows it, and leaves the confirming to the caller. */
+export function enterCheckFrom(card, screenCode) {
+  const { head, tail } = checkParts(screenCode);
+  type(card.querySelector('input[aria-label="前 8 位"]'), head);
+  type(card.querySelector('input[aria-label="后 8 位"]'), tail);
+}
+
+/** Compares the check code of `card` with the one `screenCode` shows on the sending screen, as the receiver should. */
+export function verifyWith(card, screenCode) {
+  if (!card.querySelector('.verify')) click(buttonNamed(card, '核对校验码'));
+  enterCheckFrom(card, screenCode);
+  click(buttonNamed(card, '确认'));
 }
 
 /**
@@ -282,9 +357,11 @@ export function notices(document) {
 }
 
 /**
- * Points the camera at the given codes and starts scanning. With several
- * codes they change every few milliseconds, so the camera sees them in an
- * order nobody chose, and some of them more than once.
+ * Points the camera at the given codes and starts scanning. The camera shows
+ * one code per look and moves on with every look the page takes, so that each
+ * code is seen once a round and none is missed between two looks. The order is
+ * the reverse of the sending order: what arrives first is never the first
+ * frame sent, and some arrive before the passphrase is typed.
  */
 export async function scanCodes(device, frames) {
   const { document, environment } = device;
@@ -293,7 +370,6 @@ export async function scanCodes(device, frames) {
   frame.width = stream.width;
   frame.height = stream.height;
   const context = frame.getContext('2d');
-  stream.frame = frame;
   let shown = 0;
   const paint = (code) => {
     context.fillStyle = '#262a30';
@@ -301,17 +377,19 @@ export async function scanCodes(device, frames) {
     if (code) context.drawImage(code, 162, 82, 315, 315);
   };
   paint(frames[0].canvas);
+  // What the page gets each time it looks at the camera.
+  stream.frame = {
+    _bitmap() {
+      paint(frames[shown].canvas);
+      shown = (shown + frames.length - 1) % frames.length;
+      return frame._bitmap();
+    },
+  };
   const requests = [];
   environment.getUserMedia = async (constraints) => {
     requests.push(constraints);
     return stream;
   };
-  if (frames.length > 1) {
-    setInterval(() => {
-      shown = (shown + 1) % frames.length;
-      paint(frames[shown].canvas);
-    }, 5);
-  }
   click(buttonNamed(document.querySelector('#main'), '开始扫描'));
   await waitFor(() => buttonNamed(document.querySelector('#main'), '停止扫描').hidden === false, 'the camera to start');
   assert.deepEqual(

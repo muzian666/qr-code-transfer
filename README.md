@@ -26,7 +26,7 @@ while the machine itself is offline with storage devices disabled. QR codes are 
    By default the codes carry the content in the clear: there is no passphrase, nothing to type, and anyone who can photograph the codes can read them.
    Choose "Passphrase" and the passphrase is stretched into a key with Argon2id, every frame is authenticated-encrypted with AES-256-GCM,
    and without the passphrase someone who photographs the QR codes can still read nothing.
-   Either way, a received file becomes downloadable only after a human confirms the check code.
+   Either way, nothing received can be downloaded, shown or copied until a person has compared its check code with the sending screen.
 
 ## How to open the page
 
@@ -107,8 +107,13 @@ only — a refresh returns to the browser's language.
    without a single letter or digit, does not count as a passphrase.
 5. Press "Start transfer". The QR codes **loop until you press "End transfer"** — the channel is one-way,
    the sender cannot know whether the receiver has finished; watch the receiver's screen.
+6. If the receiver struggles, change the settings **while the codes are shown**: the frame interval, the QR size and the error-correction
+   level are on the sending screen itself. The interval takes effect at once. A size or a level changes what one frame can carry, so the
+   codes are made anew, under a fresh salt: the receiver sees a new transfer and has to scan it from its first frame.
 
-The content's **check code** (the first and last 4 hex digits of its SHA-256) is displayed on screen at the same time; the receiver must match it.
+The page opens with the settings an ordinary camera can keep up with: a 77×77 code, error correction H and 700 ms per frame.
+The content's **check code** is displayed on screen at the same time; the receiver must match it. It is the first and last 8 hex digits
+of a SHA-256 over the content's hash, its name, its type and its length, so a transfer that differs in any of these cannot pass as this one.
 
 ### Receiving
 
@@ -116,17 +121,35 @@ The content's **check code** (the first and last 4 hex digits of its SHA-256) is
 2. A transfer that is not encrypted needs nothing more. For an encrypted one, type the passphrase shown on the sender's screen and press Enter to confirm.
    Scanning first and typing the passphrase later also works. Any letter case is fine; spaces and symbols may be omitted.
 3. Multi-frame content is split into segments, deduplicated, and reassembled out of order automatically; scanning the same frame twice is harmless.
-   A wrong passphrase reports "incorrect passphrase"; just enter it again.
+   A wrong passphrase reports "incorrect passphrase"; just enter it again. Codes forged with a transfer's salt are reported the same way,
+   once; the transfer's own frames then clear the report by themselves.
 
 What arrived without a passphrase is marked "not encrypted" on the item and in the staging area. Nothing shows where such content came from,
-so compare the check code with the sender's screen before you copy, forward, or trust it.
+so compare the check code with the sender's screen before you copy, forward, or trust it. In fact the page lets nothing at all be shown,
+copied or downloaded — text included — until the check code has been compared.
 
 Without a camera, use "decode a QR image" and upload a screenshot. That path suits single-frame content (a wallet address, say);
-multi-frame content would need a screenshot per frame, which is not practical.
+multi-frame content would need a screenshot per frame, which is not practical. Up to 10 images are read at once. Each is measured from its
+header before it is decoded (PNG, JPEG, GIF, BMP and WebP, up to 80 megapixels and 64 MB); anything larger, or of another kind, is skipped
+and counted, so a small file claiming to be a huge picture cannot take the page's memory.
+
+Leaving the receive page gives up every transfer that has not arrived yet — its key and its decrypted pieces are forgotten at once — and says so.
+What has arrived is in the staging area and stays.
 
 ### Version compatibility
 
-The passphrase reduction rules changed once: the first commit (`b67d09c`) used the passphrase exactly as entered for key derivation,
+Two things changed in the frames over time.
+
+**The check code (protocol version 2, the current one).** It now covers the file name, the type and the length as well as the content, and asks
+for 8 characters at each end instead of 4. The frame header says which version made it:
+
+| Sender | Receiver | Result |
+| --- | --- | --- |
+| Current | Current | The check code covers content, name, type and length |
+| Before protocol version 2 | Current | Receiving works. The check code is the plain content hash, as the old screen showed it: open its full SHA-256 and type the first and last 8 characters. The receiver explains this under the entry fields |
+| Current | Before protocol version 2 | The old receiver reports that the codes "come from a newer version" and cannot receive; upgrade the receiver first |
+
+**The passphrase rules.** The first commit (`b67d09c`) used the passphrase exactly as entered for key derivation,
 and every later version is case-insensitive, ignores symbols, and marks new frames with KDF number `02`. When the two ends differ:
 
 | Sender | Receiver | Result |
@@ -142,10 +165,10 @@ Matching versions on both ends is the least trouble.
 
 ### Verify, download, and copy
 
-- **Files** arrive in a "pending verification" state, encrypted or not. Press "Verify check code" and type the first and last 4 digits as shown on the sender's screen;
-  once they match, "Download file" appears. Both ends can expand the full SHA-256 for a stricter comparison.
-- **Text**: press "Show" to view and "Copy" to place it on the clipboard. Verifying the check code is optional, and the page recommends it for
-  a transfer that was not encrypted.
+- **Files** arrive in a "pending verification" state, encrypted or not. Press "Compare check code" and type the first and last 8 characters as shown on the sender's screen;
+  once they match, "Download file" appears. Both ends can expand the full code for a stricter comparison.
+- **Text** waits for the same comparison. "Show" and "Copy" appear only once the check code has been typed and found to match; the page
+  never puts the text on screen before that, whatever protected the transfer.
 
 ### Staging area and relaying
 
@@ -161,10 +184,10 @@ Each hop that uses a passphrase uses its own one-time passphrase, so the first h
 
 ### Destruction
 
-- "Wipe" at the top right: after confirmation, the staging area, passphrases, and current input are destroyed immediately.
+- "Wipe" at the top right: after confirmation, the staging area, transfers that have not arrived, passphrases, and current input are destroyed immediately.
 - Auto-wipe when idle: 15 minutes by default, switchable to 5 / 30 / 60 minutes or off in settings; never fires while a transfer or scan is in progress.
 - Switching to another window automatically re-masks displayed text and passphrases (can be turned off in settings).
-- With unfinished work, refreshing or closing the page asks for confirmation first.
+- With unfinished work — a draft, something staged, or a transfer partly received — refreshing or closing the page asks for confirmation first.
 
 ## Security notes
 
@@ -186,11 +209,18 @@ The details, the threat model, and the complete protocol specification are in [d
   and a frame of another kind cannot disturb a transfer once it has started.
   Once all frames have arrived, the content's SHA-256 is compared as well. Without a passphrase the SHA-256 is compared just the same, but anyone could
   have computed it: it catches damage and mistakes, not forgery.
+- **Stray codes cost the receiver little.** Keys are derived one at a time and at most 8 a minute. A frame that does not open is reported as a wrong
+  passphrase once, and the key is kept: the transfer's own frames pick it up again without anyone typing anything. A transfer that has proved nothing
+  is forgotten after two minutes without one of its frames, and makes room for a new one when the table is full.
 - **What a bystander can see in an encrypted transfer:** the QR code size and error correction level, how many distinct codes one transfer has (count one loop),
   and timing. Not the content type, the file name, or the content length. Frame order is hidden behind a 32-bit mask rather than exposed directly;
   the mask does not resist brute force, though order itself carries no content. In an unencrypted transfer they can see everything.
-- **The check code exists for a human to confirm "what was received is what was sent".** It guards against picking up the wrong transfer, scanning the wrong thing,
-  and transmission errors — not against the sender itself being tampered with; for high-value content compare the full SHA-256 on both ends.
+- **The check code exists for a human to confirm "what was received is what was sent".** It is the first and last 8 hex digits of a SHA-256 over
+  the content's hash, the file name, the type and the length. It guards against picking up the wrong transfer, scanning the wrong thing, and
+  transmission errors — and against a relay that knows the passphrase and shows the receiver other codes: frames re-sealed with another name,
+  another type or another length have another check code, so they fail the comparison. Eight characters at each end are 64 bits: finding a
+  different content with the same two ends takes about 2⁶⁴ attempts, out of reach in the time a transfer takes. It does not guard against the
+  sender itself being tampered with; for high-value content compare the full code on both ends.
 - **The page cannot govern what happens outside the page.** Downloaded files land on disk; copied content enters the clipboard;
   the browser's own memory management and the operating system's swap space are beyond the page's reach. Follow your organisation's rules for downloads and copies.
 
@@ -199,18 +229,21 @@ The details, the threat model, and the complete protocol specification are in [d
 | QR size | Version | Modules | Payload per frame at error correction M, with a passphrase | Without one |
 | --- | --- | --- | --- | --- |
 | Small | 10 | 57×57 | 115 B | 131 B |
-| Medium | 15 | 77×77 | 308 B | 324 B |
-| Large (default) | 20 | 97×97 | 554 B | 570 B |
+| Medium (default) | 15 | 77×77 | 308 B | 324 B |
+| Large | 20 | 97×97 | 554 B | 570 B |
 | Extra large | 26 | 121×121 | 936 B | 952 B |
 | Maximum | 40 | 177×177 | 2168 B | 2184 B |
 
 - The error correction level is selectable among L / M / Q / H; higher levels survive more damage but carry less per frame.
   An unencrypted frame carries 16 bytes more than an encrypted one, because it has no authentication tag.
   The "Small" size lacks capacity at Q or H with a passphrase, and at H without one, so it cannot be used there.
-- At the default settings each frame stays on screen for 250 milliseconds, about 2 KB/s; a 1 MB file takes roughly 8 minutes.
+- The defaults are chosen for a camera that is not sharp: Medium (77×77), error correction H and 700 ms per frame. That is about 120 bytes
+  per frame with a passphrase (138 without), roughly 170–200 B/s, so a 1 MB file takes about an hour and a half. A larger code, a lower
+  error correction or a shorter interval is faster and asks more of the camera; all three can be changed on the sending screen while the codes are shown.
   This tool is built for addresses, keys, configuration, and small files — not large ones.
 - Per-transfer caps: 256 KiB of text, 64 MB per file, at most 65535 frames. File names run at most 120 characters; the excess is truncated.
 - The staging area holds at most 20 items and 256 MB in total.
+- Images are read 10 at a time, as PNG, JPEG, GIF, BMP or WebP of up to 80 megapixels and 64 MB each.
 
 ## Build and test
 
@@ -222,10 +255,10 @@ make all checksums     # three static binaries (this machine, linux/amd64, linux
 npm run verify:vendor  # verify every third-party file
 ```
 
-The Node suite totals 147 cases covering the protocol in both kinds of transfer, QR encoding and decoding, the capacity table, the passphrase policy, receive sessions, and UI flows;
-the Go tests cover the static server's behaviour and response headers, plus "the binary's contents are byte-for-byte identical to the source directory".
+The Node suite totals 180 cases covering the protocol in both kinds of transfer, QR encoding and decoding, the capacity table, the passphrase policy, the check code,
+receive sessions, image decoding, and UI flows; the Go tests cover the static server's behaviour and response headers, plus "the binary's contents are byte-for-byte identical to the source directory".
 The protocol also ships a set of **interoperability test vectors**: key derivation for both passphrase forms was cross-checked against Go's `x/crypto/argon2`,
-and a whole frame of each kind, encrypted and unencrypted, can be rebuilt from the specification alone.
+and a whole frame of each kind, encrypted and unencrypted, of protocol versions 1 and 2, can be rebuilt from the specification alone.
 
 ## Directory layout
 
@@ -258,7 +291,25 @@ in [`web/vendor/MANIFEST.json`](web/vendor/MANIFEST.json).
 
 ## Verification status
 
-In a real browser (Chromium-based), against freshly built binaries, with the camera simulated by a canvas-fed video stream (no physical camera was used):
+**On the build of 2026-12-24** (Chromium-based in-app browser, camera simulated by a canvas-fed stream, no physical camera, nothing downloaded, clipboard untouched):
+
+- **New defaults**: the sending page opens on Medium (77×77), error correction H and the 700 ms interval.
+- **Changed while the codes are shown**: on the sending screen, the interval going from 700 ms to 150 ms sped the cycle up at once; the size going
+  from Medium to Large re-planned a 14-frame text into 4 frames and started again at frame 1; H to L gave 2 frames. The check code stayed the same
+  through all of it.
+- **The code fits the window**: sized from the title bar and the foot as measured, it was 340 px (4 px per module) in a 1280×800 window, 255 px
+  (3 px per module) in 1366×768, and never under 2 px per module in a 1024×600 window, where the foot scrolls instead.
+- **Check code before anything else**: a 14-frame unencrypted text arrived on a second page in 5 seconds. Its card offered nothing but the
+  comparison; a wrong first half was refused; the code as shown on the sender, typed in lower case, passed; "Show" then gave exactly the 600
+  characters sent. Deleting the item from the staging area took its card, and the text displayed on it, off the page.
+- **Leaving gives up what has not arrived**: a transfer stopped at 4 of 6 frames and then left was given up with a notice, and "Wipe" found nothing afterwards.
+
+In this run the screenshots the in-app browser takes stopped answering after a while, so the layout of the sending screen was checked by
+measuring it, and one screenshot taken before that, of the layout with the check code and the controls. Encrypted transfers, image files,
+Firefox's built-in decoder and a physical camera were not exercised in the browser on this build: the first three are covered by the
+automated tests, and image files cannot be uploaded through the in-app browser at all.
+
+**On the build of 2026-12-21** (a real Chromium-based browser, freshly built binary, camera simulated by a canvas-fed video stream):
 
 - **Unencrypted by default**: the sending page opens with "not encrypted" chosen and says what that means; one click brings the passphrase back,
   and another takes it away again. A transfer sent that way needs nothing typed on the receiver: a single-frame text arrived in 1.9 seconds

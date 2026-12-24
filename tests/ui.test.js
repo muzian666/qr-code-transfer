@@ -10,7 +10,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { ReceiverSession } from '../web/assets/js/protocol/receiver.js';
 import { KDF_IDS } from '../web/assets/js/protocol/frame.js';
 import { base45Decode } from '../web/assets/js/util/base45.js';
-import { utf8Decode } from '../web/assets/js/util/bytes.js';
+import { bytesToHex, utf8Decode } from '../web/assets/js/util/bytes.js';
 import { StandInEvent } from './helpers/stand-ins.js';
 import {
   blur,
@@ -111,6 +111,28 @@ test('the shell starts on the home view and moves between the directions', (t) =
   assert.equal(app.busy, false);
 });
 
+test('the page opens with the settings an ordinary camera can keep up with', (t) => {
+  const device = openDevice();
+  t.after(() => device.environment.dispose());
+  const { app, document } = device;
+  assert.equal(app.settings.qrSize, 's', 'a 77×77 code, the size shown as "中"');
+  assert.equal(app.settings.ecc, 'H', 'the strongest error correction');
+  assert.equal(app.settings.intervalMs, 700, 'the slowest frame interval');
+  click(document.querySelector('#main .choice'));
+  const view = document.querySelector('#main .view');
+  assert.deepEqual(
+    [...view.querySelectorAll('select')].map((select) => [select.getAttribute('aria-label'), select.value, squeezed([...select.querySelectorAll('option')].find((option) => option.value === select.value))]),
+    [
+      ['二维码尺寸', 's', '中·77×77，普通摄像头推荐'],
+      ['纠错级别', 'H', 'H·纠错最强，推荐'],
+      ['切换间隔', '700', '很慢·普通摄像头推荐'],
+    ],
+  );
+  headerButton(document, 'btn-settings');
+  const dialog = document.querySelector('#layer-root .dialog');
+  assert.deepEqual([...dialog.querySelectorAll('select')].map((select) => select.value), ['15', 's', 'H', 'none', '700']);
+});
+
 test('wipe with nothing to destroy says so instead of asking', (t) => {
   const device = openDevice();
   t.after(() => device.environment.dispose());
@@ -163,12 +185,11 @@ test('a short message is one code, and the screen shows what to check and what t
   const message = '接收地址: bc1qxy2gdyedcjh09qwe\n金额: 0.042 BTC';
   const bytes = encode(message);
 
-  const { passphrase, frames, fingerprint, screen } = await sendText(device, message);
+  const { passphrase, frames, fingerprint, checkCode, screen } = await sendText(device, message);
   assert.equal(frames.length, 1, 'a short message fits in one code');
-  const digest = sha256Hex(bytes);
-  assert.equal(fingerprint, fingerprintOf(digest));
+  assert.equal(fingerprint, fingerprintOf(checkCode), 'the code on the screen is the two ends of the check code');
   assert.equal(screen.title, '正在发送文本消息');
-  assert.equal(screen.note, '校验码·接收端可选核对');
+  assert.equal(screen.note, '校验码·接收端需核对');
   assert.equal(screen.counter, '共1帧');
 
   // The passphrase is hidden until asked for, and hidden again when the window loses focus.
@@ -178,10 +199,10 @@ test('a short message is one code, and the screen shows what to check and what t
   assert.equal(squeezed(shown), passphrase);
   blur(window);
   assert.ok(!squeezed(shown).includes(passphrase), 'masked again on blur');
-  // The full hash is hidden as well: the check is made against the other screen.
+  // The whole check code is hidden as well: the check is made against the other screen.
   assert.ok(document.querySelector('.stage .hash').hidden);
   click(document.querySelector('.stage__foot .btn--ghost'));
-  assert.equal(squeezed(document.querySelector('.stage .hash')), digest);
+  assert.equal(squeezed(document.querySelector('.stage .hash')), checkCode);
   assert.ok(document.querySelector('.stage__paused').hidden, 'nothing pauses a single frame');
   assert.ok(document.querySelector('.stage__controls button').hidden, 'so there is no pause control');
   assert.ok(document.querySelector('.stage__warn').hidden, 'and the screen has enough pixels');
@@ -192,7 +213,9 @@ test('a short message is one code, and the screen shows what to check and what t
   // An independent reader makes sure the code on the screen really carries the message.
   const reader = new ReceiverSession();
   reader.setPassphrase(passphrase);
-  assert.deepEqual((await reader.ingestText(frames[0].text)).bytes, bytes);
+  const item = await reader.ingestText(frames[0].text);
+  assert.deepEqual(item.bytes, bytes);
+  assert.equal(fingerprintOf(item.fingerprint.toUpperCase()), fingerprint, 'and the check code the reader would ask for is the one shown');
   reader.dispose();
 
   const canvases = [...document.querySelectorAll('.stage__canvas')];
@@ -260,10 +283,203 @@ test('a long message cycles through several codes, and pauses on request', async
   assert.equal(document.getElementById('main').childElementCount, 0);
 });
 
+test('the frame interval, the QR size and the error correction can be changed while the codes are shown', async (t) => {
+  const device = openDevice();
+  t.after(() => device.environment.dispose());
+  const { app, document } = device;
+  const message = '发送时调整参数。'.repeat(60);
+  const { passphrase, planned, fingerprint, frames } = await sendText(device, message);
+  const stage = document.querySelector('.stage');
+  const selects = [...stage.querySelectorAll('.stage__options select')];
+  assert.deepEqual(selects.map((select) => select.getAttribute('aria-label')), ['二维码尺寸', '切换间隔', '纠错级别']);
+  assert.deepEqual([selects[0].value, selects[2].value], ['s', 'H'], 'they open on what the transfer was started with');
+  assert.ok(textIn(document.querySelector('.stage__options-hint')).includes('重新生成二维码'), 'and say what changing the size does');
+  const total = () => Number(squeezed(document.querySelector('.stage__counter')).match(/\/(\d+)帧/)[1]);
+  const regenerate = async (select, value, fewer) => {
+    const before = total();
+    select.value = value;
+    select.dispatchEvent(new StandInEvent('change', { bubbles: true }));
+    // Until the new frames are ready the old ones keep cycling, and the screen says so.
+    assert.equal(document.querySelector('.stage__regenerating').hidden, false);
+    await waitFor(() => (fewer ? total() < before : total() > before), `the frame count to change from ${before}`);
+    assert.equal(document.querySelector('.stage__regenerating').hidden, true);
+  };
+
+  // The interval takes effect at once: it is a setting, and changes nothing else.
+  selects[1].value = '400';
+  selects[1].dispatchEvent(new StandInEvent('change', { bubbles: true }));
+  assert.equal(app.settings.intervalMs, 400);
+  assert.equal(total(), planned);
+
+  // A larger code carries more per frame, so there are fewer frames, under another salt.
+  const saltOf = (frame) => bytesToHex(base45Decode(frame.text).subarray(5, 21));
+  await regenerate(selects[0], 'm', true);
+  const larger = await finishSending(device);
+  assert.ok(larger.planned < planned);
+  assert.equal(larger.fingerprint, fingerprint, 'the check code does not depend on the QR size');
+  assert.notEqual(saltOf(larger.frames[0]), saltOf(frames[0]), 'the receiver sees another transfer, so no frame number is used twice under one key');
+  assert.equal(app.settings.qrSize, 'm', 'and the next transfer starts from it');
+
+  // Weaker error correction carries more per frame as well.
+  await regenerate(selects[2], 'L', true);
+  const weaker = await finishSending(device);
+  assert.ok(weaker.planned < larger.planned);
+  assert.equal(app.settings.ecc, 'L');
+  // Both sets of frames decode and reassemble the message under the passphrase typed at the start.
+  for (const set of [larger, weaker]) {
+    const reader = new ReceiverSession();
+    reader.setPassphrase(passphrase);
+    let item = null;
+    for (const frame of set.frames) item = (await reader.ingestText(frame.text)) ?? item;
+    assert.equal(utf8Decode(item.bytes), message);
+    reader.dispose();
+  }
+
+  // The interval changed in the settings dialog behind this screen shows here too.
+  headerButton(document, 'btn-settings');
+  const interval = document.querySelector('#layer-root .dialog select[aria-label="默认切换间隔"]');
+  interval.value = '150';
+  interval.dispatchEvent(new StandInEvent('change', { bubbles: true }));
+  click(buttonNamed(overlay(document), '完成'));
+  assert.equal(app.settings.intervalMs, 150);
+  assert.equal(selects[1].value, '150');
+  // A transfer of one frame has nothing to re-plan in size, and its pause control stays away.
+  click(document.querySelector('.stage__controls .btn--danger'));
+  await sendText(device, 'one frame');
+  assert.equal(document.querySelector('.stage__controls button').hidden, true);
+  const again = [...document.querySelectorAll('.stage__options select')];
+  assert.deepEqual([again[0].value, again[1].value, again[2].value], ['m', '100', 'L'], 'the new transfer opens on the settings the last one ended with');
+  again[0].value = 'xl';
+  again[0].dispatchEvent(new StandInEvent('change', { bubbles: true }));
+  assert.equal(document.querySelector('.stage__regenerating').hidden, false);
+  await waitFor(() => app.settings.qrSize === 'xl' && again[0].disabled === false, 'the new frames');
+  assert.equal(document.querySelector('.stage__regenerating').hidden, true);
+  assert.ok(squeezed(document.querySelector('.stage__counter')).startsWith('共1帧'), 'one frame at the largest size too');
+  click(document.querySelector('.stage__controls .btn--danger'));
+
+  // Ending the transfer while new frames are being made: they are never shown.
+  await sendText(device, message);
+  const size = document.querySelector('.stage__options select');
+  size.value = 'xs';
+  size.dispatchEvent(new StandInEvent('change', { bubbles: true }));
+  click(document.querySelector('.stage__controls .btn--danger'));
+  await sleep(800);
+  assert.equal(document.querySelector('.stage'), null);
+  assert.equal(squeezed(document.querySelector('#main h1')), '把信息带进隔离的电脑');
+  assert.equal(app.busy, false);
+  assert.equal(app.hasWork(), false);
+  assert.equal(app.settings.qrSize, 'xl', 'a change that never completed is not a setting');
+});
+
+test('leaving the sending form while the transfer is being prepared throws the late transfer away', async (t) => {
+  const device = openDevice();
+  t.after(() => device.environment.dispose());
+  const { app, document } = device;
+  click(document.querySelector('#main .choice'));
+  const view = document.querySelector('#main .view');
+  type(view.querySelector('textarea'), 'a message that must not come back on its own');
+  chooseProtection(view, true);
+
+  // The form is locked while the key is derived, and the page counts as busy.
+  click(buttonNamed(view, '开始传输'));
+  assert.equal(view.querySelector('textarea').disabled, true);
+  assert.equal(buttonNamed(view, '生成').disabled, true);
+  for (const control of view.querySelectorAll('.seg__item, select')) assert.equal(control.disabled, true);
+  assert.ok(squeezed(view.querySelector('.btn--block')).includes('正在加密并派生密钥'));
+  assert.equal(app.busy, true);
+
+  // Back to the start before the key is ready.
+  click(document.querySelector('#main .btn--back'));
+  assert.equal(squeezed(document.querySelector('#main h1')), '把信息带进隔离的电脑');
+  assert.equal(app.hasWork(), false);
+  // The derivation ends later: no transfer is shown, and nothing is left behind.
+  await waitFor(() => app.busy === false, 'the preparation to run out');
+  await sleep(200);
+  assert.equal(document.querySelector('.stage'), null);
+  assert.equal(squeezed(document.querySelector('#main h1')), '把信息带进隔离的电脑');
+  assert.equal(app.hasWork(), false);
+  assert.equal(app.busy, false);
+  assert.deepEqual([...document.querySelectorAll('.toast')], []);
+});
+
+test('a wipe while the transfer is being prepared leaves nothing for it to come back to', async (t) => {
+  const device = openDevice();
+  t.after(() => device.environment.dispose());
+  const { app, document } = device;
+  click(document.querySelector('#main .choice'));
+  const view = document.querySelector('#main .view');
+  type(view.querySelector('textarea'), 'wiped while being prepared');
+  click(buttonNamed(view, '开始传输'));
+  headerButton(document, 'btn-wipe');
+  click(document.querySelector('#layer-root .dialog .btn--danger'));
+  await waitFor(() => app.receivePassphrase === null && document.querySelector('.stage') === null && squeezed(document.querySelector('#main h1')) === '把信息带进隔离的电脑', 'the wipe');
+  await sleep(800);
+  assert.equal(document.querySelector('.stage'), null, 'the transfer that was being prepared is not shown');
+  assert.equal(app.hasWork(), false);
+  assert.equal(app.busy, false);
+  assert.equal(view.isConnected, false);
+
+  // The same with a weak passphrase: the confirmation is still open when the page is wiped.
+  click(document.querySelector('#main .choice'));
+  const second = document.querySelector('#main .view');
+  type(second.querySelector('textarea'), 'weak passphrase, wiped');
+  chooseProtection(second, true);
+  type(second.querySelector('input[type=password]'), '1234');
+  click(buttonNamed(second, '开始传输'));
+  assert.ok(overlay(document), 'the transfer waits to be confirmed');
+  headerButton(document, 'btn-wipe');
+  click(document.querySelector('#layer-root .dialog .btn--danger'));
+  await waitFor(() => overlay(document) === null && second.isConnected === false, 'the wipe');
+  await sleep(300);
+  assert.equal(document.querySelector('.stage'), null);
+  assert.equal(app.hasWork(), false);
+});
+
+test('a file that finishes reading after the page was left is wiped, and never shown', async (t) => {
+  const device = openDevice();
+  t.after(() => device.environment.dispose());
+  const { app, document, window } = device;
+  click(document.querySelector('#main .choice'));
+  const view = document.querySelector('#main .view');
+  const [textTab, fileTab] = view.querySelectorAll('.seg__item');
+  click(fileTab);
+  const bytes = new Uint8Array(3000).map((_, i) => (i * 7 + 3) % 251);
+  let finishRead = null;
+  const slow = { name: 'slow.bin', size: bytes.length, arrayBuffer: () => new Promise((resolve) => (finishRead = resolve)) };
+  view.querySelector('.dropzone').dispatchEvent(new StandInEvent('drop', { bubbles: true, cancelable: true, dataTransfer: { files: [slow] } }));
+
+  // While the file is being read the page is held: it counts as busy, and a wipe is offered.
+  await sleep(0);
+  assert.equal(typeof finishRead, 'function', 'the file is being read');
+  assert.equal(app.busy, true);
+  assert.equal(asksBeforeLeaving(window), true, 'leaving now would lose what is being read');
+  headerButton(document, 'btn-wipe');
+  assert.ok(overlay(document), 'there is something to wipe');
+  click(buttonNamed(overlay(document), '取消'));
+  assert.equal(buttonNamed(view, '开始传输').disabled, true);
+  click(textTab);
+  assert.equal(view.querySelector('textarea'), null, 'nothing can be changed while a file is being read');
+
+  // The page is left; the read ends afterwards.
+  click(document.querySelector('#main .btn--back'));
+  assert.equal(squeezed(document.querySelector('#main h1')), '把信息带进隔离的电脑');
+  finishRead(bytes.buffer);
+  await waitFor(() => app.busy === false, 'the read to be done with');
+  await sleep(50);
+  assert.ok(bytes.every((byte) => byte === 0), 'what was read is zeroed at once');
+  assert.equal(document.querySelector('.file-summary'), null);
+  assert.equal(app.viewDirty, false);
+  assert.equal(app.hasWork(), false);
+  assert.equal(app.hasContent(), false);
+  assert.equal(asksBeforeLeaving(window), false);
+  headerButton(document, 'btn-wipe');
+  assert.equal(document.querySelectorAll('.dialog').length, 0, 'there is nothing left to wipe');
+});
+
 test('a file can be dropped, named, sized and sent', async (t) => {
   const device = openDevice();
   t.after(() => device.environment.dispose());
-  const { document } = device;
+  const { app, document } = device;
   const bytes = new Uint8Array(3000).map((_, i) => (i * 7 + 3) % 251);
   const file = new File([bytes], '钱包地址 备份.txt', { type: 'text/plain' });
 
@@ -282,8 +498,6 @@ test('a file can be dropped, named, sized and sent', async (t) => {
 
   const summary = view.querySelector('.file-summary');
   assert.ok(squeezed(summary).includes('2.93KB'), squeezed(summary));
-  const digest = sha256Hex(bytes);
-  assert.ok(squeezed(summary).includes(fingerprintOf(digest)), 'the checksum is shown with the file');
   assert.equal(view.querySelector('input[type=file]').isConnected, true, 'the hidden picker sits in the page');
   // Switching to text and back keeps the file.
   click(textTab);
@@ -291,12 +505,17 @@ test('a file can be dropped, named, sized and sent', async (t) => {
   click(fileTab);
   assert.ok(textIn(view.querySelector('.file-summary')).includes('钱包地址备份.txt'), 'the file is still picked');
 
+  // The codes are made to change fast: at the default 700 ms a round of this file takes the better part of a minute.
+  app.settings.intervalMs = FRAME_INTERVAL_MS;
   click(view.querySelector('.btn--block'));
-  const { frames, fingerprint, screen } = await finishSending(device);
-  assert.equal(frames.length, 6);
+  const { frames, planned, screen } = await finishSending(device);
+  assert.equal(frames.length, planned);
+  assert.ok(planned > 6, `at the default size and error correction the file takes more than the six frames of a larger code (${planned})`);
   assert.equal(screen.title, '正在发送钱包地址备份.txt');
   assert.equal(screen.note, '校验码·接收端需核对');
-  assert.equal(fingerprint, fingerprintOf(digest));
+  // The transfer works from a copy of its own: the form's copy is zeroed when the form goes away.
+  assert.ok(bytes.every((byte, i) => byte === ((i * 7 + 3) % 251)), 'the file the test dropped is untouched: the page read its own copy');
+  click(document.querySelector('.stage__controls .btn--danger'));
 });
 
 test('a file that is too large is refused before it is read', async (t) => {
@@ -387,6 +606,8 @@ test('a weak passphrase is warned about, and is sent once the operator confirms'
   assert.equal(input.value, '1234', 'the passphrase is left as it was typed');
   assert.equal(document.activeElement, input);
   assert.equal(start.disabled, false);
+  assert.equal(regenerate.disabled, false, 'and the form can be used again');
+  assert.equal(view.querySelector('textarea').disabled, false);
 
   // Accepting sends it, under that passphrase and no other.
   click(start);
@@ -456,7 +677,7 @@ test('nothing is encrypted until a passphrase is asked for', async (t) => {
   // The transfer goes out with nothing to type, and its codes say that they are not encrypted.
   click(start);
   assert.equal(overlay(document), null, 'nothing to confirm: the choice was made in the open');
-  const { frames } = await finishSending(device);
+  const { frames, fingerprint } = await finishSending(device);
   assert.equal(frames.length, 1);
   assert.equal(base45Decode(frames[0].text)[4], KDF_IDS.NONE, 'the frame carries no key');
   assert.equal(textIn(document.querySelector('.stage__title')), '正在发送文本消息');
@@ -464,13 +685,14 @@ test('nothing is encrypted until a passphrase is asked for', async (t) => {
   const notice = [...document.querySelectorAll('.stage__warn')].find((element) => !element.hidden);
   assert.ok(notice, 'the sending screen says that the transfer is not encrypted');
   assert.ok(textIn(notice).includes('未加密'), squeezed(notice));
-  assert.equal(textIn(document.querySelector('.check')), `校验码·未加密，请接收端核对${fingerprintOf(sha256Hex(encode(message)))}`);
+  assert.equal(textIn(document.querySelector('.check small')) + textIn(document.querySelector('.check .fingerprint')), `校验码·未加密，请接收端核对${fingerprint}`);
   assert.equal(document.querySelector('.stage__canvas').getAttribute('aria-label'), '未加密的二维码，请用接收端扫描');
   // So anyone can read it: no passphrase is asked for anywhere.
   const reader = new ReceiverSession();
   const item = await reader.ingestText(frames[0].text);
   assert.equal(utf8Decode(item.bytes), message);
   assert.equal(item.encrypted, false);
+  assert.equal(fingerprintOf(item.fingerprint.toUpperCase()), fingerprint, 'the check code is the same one, with or without a passphrase');
   reader.dispose();
   click(document.querySelector('.stage__controls .btn--danger'));
   assert.equal(document.querySelector('.stage'), null);

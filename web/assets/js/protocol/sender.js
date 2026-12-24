@@ -19,15 +19,21 @@
  * plaintext, and anyone who photographs the code can read it. It is refused
  * unless `allowUnencrypted` is set, so that no caller can send in the clear
  * without having decided to.
+ *
+ * The session also holds the check code the sending screen shows (see
+ * checkcode.js): it is made from the name, the type, the length and the hash
+ * of the content, none of which depends on the passphrase, so it is the same
+ * whether the transfer is encrypted or not.
  */
 
+import { checkCodeHex } from './checkcode.js';
 import { deriveIvPrefix, deriveNonceMask, buildIv, seal, sha256 } from './cipher.js';
-import { buildFrame, buildHeader, encodeFrameText, nonceForIndex, plainNonceForIndex, SALT_LEN, KDF_ID, KDF_IDS } from './frame.js';
+import { buildFrame, buildHeader, encodeFrameText, nonceForIndex, plainNonceForIndex, PROTOCOL_VERSION, SALT_LEN, KDF_ID, KDF_IDS } from './frame.js';
 import { deriveKeyBytes, importAesKey, passwordBytes } from './kdf.js';
 import { encodeData, encodeManifest, encodeName, KIND, manifestPlaintextLength } from './message.js';
 import { estimateStrength } from './passphrase.js';
 import { frameCapacity, planTransfer, MIN_CHUNK_BYTES } from '../qr/capacity.js';
-import { bytesToHex, randomBytes, wipe } from '../util/bytes.js';
+import { bytesToHex, randomBytes, utf8Decode, wipe } from '../util/bytes.js';
 
 const CACHE_ENTRIES = 8;
 
@@ -82,13 +88,17 @@ export class SenderSession {
       nonceMask = await deriveNonceMask(key, ivPrefix);
     }
     const hash = await sha256(bytes);
-    return new SenderSession({ kind, nameBytes, bytes, plan, capacity, salt, key, ivPrefix, nonceMask, hash, hashHex: bytesToHex(hash) });
+    const checkHex = await checkCodeHex({ kind, nameBytes, size: bytes.length, contentHash: hash });
+    return new SenderSession({ kind, nameBytes, bytes, plan, capacity, salt, key, ivPrefix, nonceMask, hash, hashHex: bytesToHex(hash), checkHex });
   }
 
   constructor(fields) {
     this.kind = fields.kind;
     this.nameBytes = fields.nameBytes;
+    /** SHA-256 of the content, as lowercase hex: what a relay keeps across hops. */
     this.hashHex = fields.hashHex;
+    /** The check code of the sending screen, as lowercase hex. */
+    this.checkHex = fields.checkHex;
     this._bytes = fields.bytes;
     this._plan = fields.plan;
     this._capacity = fields.capacity;
@@ -104,6 +114,16 @@ export class SenderSession {
   /** Total number of frames (QR codes) in the transfer. */
   get count() {
     return this._plan.count;
+  }
+
+  /** The name as it goes out: sanitised, and cut short where the frame leaves no room. Empty for a text. */
+  get name() {
+    return this.kind === KIND.FILE && this.nameBytes ? utf8Decode(this.nameBytes) : '';
+  }
+
+  /** The protocol version every frame of this session goes out with. */
+  get version() {
+    return PROTOCOL_VERSION;
   }
 
   get chunkSize() {

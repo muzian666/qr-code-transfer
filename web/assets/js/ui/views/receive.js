@@ -6,6 +6,11 @@
  * A transfer without a passphrase needs none here: its frames are read as they
  * are. What arrives that way is marked as unencrypted, on this page and on the
  * item, because nothing shows where it came from.
+ *
+ * The page holds only what is on it. A transfer that has not arrived lives
+ * here and nowhere else: when the page is left, its keys and its decrypted
+ * chunks are forgotten, and until then they count as work that a wipe or a
+ * reload would destroy.
  */
 
 import { KDF_IDS } from '../../protocol/frame.js';
@@ -39,7 +44,16 @@ const ERROR_KEYS = {
   'hash-mismatch': 'receive.error.hashMismatch',
 };
 
-  const NOTICE_INTERVAL_MS = 8000;
+/** Why a picture was not read, as keys of the string table. */
+const SKIPPED_KEYS = {
+  'too-large': 'receive.images.skipped.too-large',
+  unsupported: 'receive.images.skipped.unsupported',
+  unreadable: 'receive.images.skipped.unreadable',
+};
+
+const NOTICE_INTERVAL_MS = 8000;
+/** How often the images of one choice are offered, as the camera would show them again. */
+const IMAGE_ATTEMPTS = 3;
 
 function cameraSupported() {
   return Boolean(navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function');
@@ -56,6 +70,10 @@ export function createReceiveView(app) {
   let statusState = null;
   let hadPassphrase = false;
   let disposed = false;
+  /** The image choice being read, cancelled when the page is left. */
+  let imageJob = null;
+  /** The passphrase was reported wrong and has not been cleared since. */
+  let rejecting = false;
 
   // --- controls ------------------------------------------------------------
 
@@ -142,18 +160,16 @@ export function createReceiveView(app) {
     renderStatus();
   }
 
-  function updateDirty() {
-    const pending = receiver.snapshot().some((t) => t.state !== TRANSFER_STATE.COMPLETE && t.state !== TRANSFER_STATE.FAILED);
-    app.setViewDirty(pending);
-  }
-
-  function showProgress(transfer) {
-    updateDirty();
-    const finished = transfer.state === TRANSFER_STATE.COMPLETE || transfer.state === TRANSFER_STATE.FAILED;
-    if (finished) {
-      if (!receiver.snapshot().some((t) => t.id !== transfer.id && t.state !== TRANSFER_STATE.COMPLETE && t.state !== TRANSFER_STATE.FAILED)) {
-        setHidden(progressBox, true);
-      }
+  /** Shows the transfer seen most recently, out of those still being received, and says whether there is any. */
+  function renderProgress() {
+    const pending = receiver.pending();
+    app.setViewDirty(pending.length > 0);
+    let transfer = null;
+    for (const candidate of pending) {
+      if (!transfer || candidate.lastSeenAt > transfer.lastSeenAt) transfer = candidate;
+    }
+    if (!transfer) {
+      setHidden(progressBox, true);
       return;
     }
     setHidden(progressBox, false);
@@ -179,16 +195,25 @@ export function createReceiveView(app) {
   function onItem(item) {
     let entry;
     try {
-      entry = app.staging.add({ kind: item.kind, name: item.name, bytes: item.bytes, sha256: item.sha256, verified: false, encrypted: item.encrypted });
+      entry = app.staging.add({
+        kind: item.kind,
+        name: item.name,
+        bytes: item.bytes,
+        sha256: item.sha256,
+        fingerprint: item.fingerprint,
+        legacyCheck: item.legacyCheck,
+        verified: false,
+        encrypted: item.encrypted,
+      });
     } catch {
       wipe(item.bytes);
       setStatus('danger', t('receive.stagingFull'));
+      renderProgress();
       return;
     }
     const card = createItemCard(app, entry.id);
     cards.set(entry.id, card);
     results.prepend(card.element);
-    setHidden(progressBox, true);
     // What arrived without a passphrase could have been put there by anyone who
     // could show a code to the camera. The checksum is the only thing that ties
     // it to the sending screen, so it is asked for here.
@@ -203,7 +228,19 @@ export function createReceiveView(app) {
           : t('receive.done.encrypted.text'),
     );
     if (app.settings.sound) playTone('success');
-    updateDirty();
+    renderProgress();
+  }
+
+  /** A card goes as soon as its item is deleted or cleared elsewhere: what it held has been zeroed by then. */
+  function syncCards() {
+    for (const [id, card] of cards) {
+      if (app.staging.get(id)) {
+        card.refresh();
+        continue;
+      }
+      card.remove();
+      cards.delete(id);
+    }
   }
 
   function onNotice(code) {
@@ -230,6 +267,7 @@ export function createReceiveView(app) {
     // Symbols on their own are no passphrase, whatever an older sender made of them.
     receiver.setPassphrase(value ? raw : null);
     passphrase.clearError();
+    rejecting = false;
     if (value) {
       hadPassphrase = true;
       passphrase.setNote(t('receive.pass.confirmed'));
@@ -244,6 +282,7 @@ export function createReceiveView(app) {
    * @param {{ transferId: string }} payload
    */
   function onPassphraseRejected({ transferId }) {
+    rejecting = true;
     const legacy = receiver.snapshot().some((transfer) => transfer.id === transferId && transfer.kdfId === KDF_IDS.ARGON2ID_V1);
     passphrase.showError(legacy ? t('receive.pass.wrong.legacy') : t('receive.pass.wrong'));
     setStatus(
@@ -253,6 +292,15 @@ export function createReceiveView(app) {
         : t('receive.pass.wrong.status'),
     );
     if (app.settings.sound) playTone('error');
+  }
+
+  /** The frames that did not open were forged, not under another passphrase: the transfer is going on after all. */
+  function onPassphraseAccepted() {
+    if (!rejecting) return;
+    rejecting = false;
+    passphrase.clearError();
+    if (app.receivePassphrase) passphrase.setNote(t('receive.pass.confirmed'));
+    setStatus('ok', t('receive.pass.recovered'));
   }
 
   // --- receiver events -------------------------------------------------------
@@ -266,7 +314,11 @@ export function createReceiveView(app) {
 
   cleanups.push(receiver.on('passphrase-rejected', onPassphraseRejected));
 
-  cleanups.push(receiver.on('progress', ({ transfer }) => showProgress(transfer)));
+  cleanups.push(receiver.on('passphrase-accepted', onPassphraseAccepted));
+
+  cleanups.push(receiver.on('progress', renderProgress));
+
+  cleanups.push(receiver.on('forget', renderProgress));
 
   cleanups.push(receiver.on('complete', ({ item }) => onItem(item)));
 
@@ -274,12 +326,13 @@ export function createReceiveView(app) {
     receiver.on('error', ({ code }) => {
       if (app.settings.sound) playTone('error');
       setStatus('danger', ERROR_KEYS[code] ? t(ERROR_KEYS[code]) : t('receive.error.generic'));
-      setHidden(progressBox, true);
-      updateDirty();
+      renderProgress();
     }),
   );
 
   cleanups.push(receiver.on('notice', ({ code }) => onNotice(code)));
+
+  const offStaging = app.staging.subscribe(syncCards);
 
   // --- scanning ---------------------------------------------------------------
 
@@ -289,6 +342,7 @@ export function createReceiveView(app) {
       return;
     }
     void app.decoder.ready().then((engine) => {
+      if (disposed) return;
       setText(engineLabel, t('receive.engine', { engine: engine === 'native' ? t('receive.engine.native') : t('receive.engine.bundled') }));
     });
   }
@@ -350,22 +404,40 @@ export function createReceiveView(app) {
     setStatus('warn', t('receive.camera.disconnected'));
   }
 
+  /** What became of the pictures of one choice, when not all of them could be read. */
+  function reportImages(result) {
+    const parts = [];
+    if (result.ignored > 0) parts.push(t('receive.images.ignored', { n: result.ignored }));
+    for (const [reason, count] of Object.entries(result.skipped)) {
+      if (SKIPPED_KEYS[reason]) parts.push(t(SKIPPED_KEYS[reason], { n: count }));
+    }
+    if (parts.length > 0) setStatus('warn', parts.join(' '));
+    else if (result.texts.length === 0) setStatus('warn', t('receive.noImages'));
+  }
+
   // The buttons above carry their click handlers; only the hidden file input needs one.
   imageInput.addEventListener('change', async () => {
     const files = [...(imageInput.files ?? [])];
     imageInput.value = '';
-    if (files.length === 0) return;
+    if (files.length === 0 || imageJob || disposed) return;
+    const job = { cancelled: false };
+    imageJob = job;
     imageButton.disabled = true;
     setStatus(null);
     try {
-      const texts = await decodeImageFiles(files);
+      const result = await decodeImageFiles(files, { signal: job });
       // Each image is offered a few times, as the camera would, so a wrong
       // passphrase on a single frame still reaches the rejection threshold.
-      for (let attempt = 0; attempt < 3; attempt += 1) {
-        for (const text of texts) await receiver.ingestText(text);
+      for (let attempt = 0; attempt < IMAGE_ATTEMPTS && !job.cancelled; attempt += 1) {
+        for (const text of result.texts) {
+          // The page was left: nothing more is fed, to a receiver that is being emptied.
+          if (job.cancelled || disposed) return;
+          await receiver.ingestText(text);
+        }
       }
-      if (texts.length === 0) setStatus('warn', t('receive.noImages'));
+      if (!disposed) reportImages(result);
     } finally {
+      if (imageJob === job) imageJob = null;
       imageButton.disabled = false;
     }
   });
@@ -375,21 +447,29 @@ export function createReceiveView(app) {
     setStatus('warn', t('receive.noCamera'));
   }
   const offMask = app.addMask(() => passphrase.mask());
+  renderProgress();
 
   return {
     element,
     unmount() {
       disposed = true;
+      // A read in progress finishes its current picture and stops there.
+      if (imageJob) imageJob.cancelled = true;
       stopScanning();
-      // The passphrase is kept only while this view is open. Transfers that
-      // were only partly received stay, and continue once it is entered again.
-      app.receivePassphrase = null;
-      receiver.setPassphrase(null);
       offMask();
+      offStaging();
       for (const off of cleanups.splice(0)) off();
       for (const card of cards.values()) card.release();
       cards.clear();
       passphrase.clear();
+      app.receivePassphrase = null;
+      // Leaving this page ends every transfer that has not arrived: its keys
+      // and its decrypted chunks go with it, and so does the passphrase. What
+      // arrived is in the staging area and stays. After a wipe the page says
+      // so itself, and there is nothing to add.
+      const pending = receiver.pending().length;
+      receiver.lock();
+      if (pending > 0 && app.view !== null) app.toast(t('receive.left.pending', { n: pending }), 'warn');
     },
   };
 }

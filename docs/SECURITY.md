@@ -87,6 +87,7 @@ Every response carries a set of security headers:
 3. Three authentication failures in a row with no success mark the passphrase as wrong and prompt for re-entry. The key is kept all the same:
    the frames that failed may have been forged, and the transfer's first real frame picks it up again and withdraws the report.
 4. Once the manifest and all data frames have arrived, the content is assembled and its length and SHA-256 compared; only on a match is it delivered.
+   With nothing else being received, the camera is released at that moment and stays off until the user starts a scan again.
 5. What is delivered waits in "pending verification". A file is not downloaded until the user types the check code shown on the sender,
    which covers the name, the type, the length and the content. A text can be shown and copied as it arrives, with the comparison offered
    all the same; with the setting "Check code required for texts too" on, it waits like a file.
@@ -539,7 +540,11 @@ What it does **not** guard against:
 - **Masked by default.** Passphrases and received text are masked by default; switching to another window or tab re-masks them.
   A received text is not in the page at all while it waits for its check code, nor until it is asked for.
 - **Auto-wipe.** 15 minutes of inactivity destroys everything by default (with a 1-minute warning); never fires mid-transfer
-  or mid-scan.
+  or mid-scan, and the time is counted afresh from the moment one of them ends, so that a transfer which took longer than that to
+  arrive is not wiped as it arrives.
+- **The camera is on only while there is something to receive.** It is released as soon as everything being received has arrived, and
+  stays off until the user starts a scan again. It stays on while another transfer is still on its way, and after a transfer that failed
+  or could not be kept, because those codes have to be shown again.
 - **Leave protection.** With content in the staging area, input in progress, or a transfer partly received, refreshing and closing
   the page ask first. A lone passphrase does not count as "work" and does not prompt.
 - **Destruction means zeroing.** Deleting or clearing staging items overwrites their byte buffers with zeros; items still being
@@ -568,7 +573,7 @@ What it does **not** guard against:
 
 ## 11. Verification
 
-**Automated tests** (`make test`): 184 Node cases and 9 Go cases, including
+**Automated tests** (`make test`): 186 Node cases and 9 Go cases, including
 
 - Protocol, both kinds of transfer: round trips, out-of-order frames, duplicates, unrelated QR codes mixed in; flipping any single byte
   of an encrypted frame means it is never accepted as that frame; forged manifests, chunks, lengths, and padding; a transfer that lies
@@ -601,8 +606,10 @@ What it does **not** guard against:
   defaults for an ordinary camera; the frame interval, QR size and
   error-correction level change while the codes are shown, the new frames reassembling the content under the same passphrase; leaving
   the sending page while a transfer is prepared or a file read throws the late result away; leaving the receive page gives up what has
-  not arrived and says so, a wipe and the idle timer cover it; a card goes with its item and never hands out zeroed bytes; a transfer
-  from an older sender is compared against the plain content hash and says so.
+  not arrived and says so, a wipe and the idle timer cover it; the camera is let go once everything being received has arrived and
+  stays off until it is started again, while another transfer still on its way, or one that could not be kept, leaves it on, and a scan
+  that outlasted the idle time does not have what arrived wiped on arrival; a card goes with its item and never hands out zeroed bytes;
+  a transfer from an older sender is compared against the plain content hash and says so.
 - QR codes: the capacity table agrees with the encoder for all 160 version × error-correction combinations; real encode-then-decode
   round trips; decoding with noise.
 - Images and the camera: the pixel size is read from the header of PNG, JPEG, GIF, BMP and WebP files and of nothing else; a picture is
@@ -613,6 +620,13 @@ What it does **not** guard against:
   contacts no network, dynamically evaluates no code, and uses no weak randomness.
 - Go: the static server's status codes and response headers; the embedded content is complete and byte-for-byte identical to the
   source directory.
+
+**Real browser, build of 2026-12-26 with the camera released on arrival** (headless Chrome 159, two instances; the camera simulated by a
+canvas-fed stream installed before any of the page's own code ran, and both browsers started on a fake capture device): a 4-frame
+unencrypted text arrived 0.6 s after the scan began, and at that moment the camera's track had been stopped once and read `ended`, the
+video element had no source, the preview was gone, the start control was back and no decoder was named; nothing asked for the camera again
+in the three seconds after; one click started a new stream, through which a second text arrived and released the camera again; the page
+threw nothing. Encrypted transfers and a physical camera were not exercised for this change; the first is covered by the automated tests.
 
 **Real browser, build of 2026-12-26** (headless Chrome at phone window sizes, which the run of 2026-12-24 had not covered): in a window
 390 px wide the code had shrunk to 198 px, and to 57 px under the browser's bars, because the foot took what it needed and the code was

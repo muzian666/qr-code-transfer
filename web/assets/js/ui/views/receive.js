@@ -9,6 +9,11 @@
  * are. What arrives that way is marked as unencrypted, on this page and on the
  * item, because nothing shows where it came from.
  *
+ * The camera is on only while there is something to receive: once everything
+ * being received has arrived it is let go, and it stays off until the user
+ * starts it again. A transfer that failed, or could not be kept, leaves it on,
+ * because its codes have to be shown once more.
+ *
  * The page holds only what is on it. A transfer that has not arrived lives
  * here and nowhere else: when the page is left, its keys and its decrypted
  * chunks are forgotten, and until then they count as work that a wipe or a
@@ -222,16 +227,17 @@ export function createReceiveView(app) {
     // once is asked for all the same.
     const isFile = entry.kind === KIND.FILE;
     const shown = isFile || app.settings.checkTexts ? '' : '.open';
-    setStatus(
-      entry.encrypted ? 'ok' : 'warn',
-      !entry.encrypted
-        ? isFile
-          ? t('receive.done.plain.file')
-          : t(`receive.done.plain.text${shown}`)
-        : isFile
-          ? t('receive.done.encrypted.file')
-          : t(`receive.done.encrypted.text${shown}`),
-    );
+    const arrived = !entry.encrypted
+      ? isFile
+        ? t('receive.done.plain.file')
+        : t(`receive.done.plain.text${shown}`)
+      : isFile
+        ? t('receive.done.encrypted.file')
+        : t(`receive.done.encrypted.text${shown}`);
+    // With nothing left to receive the camera has done its work: it is let go
+    // here, and stays off until the user starts it again.
+    const cameraOff = releaseCamera();
+    setStatus(entry.encrypted ? 'ok' : 'warn', cameraOff ? `${arrived} ${t('receive.camera.released')}` : arrived);
     if (app.settings.sound) playTone('success');
     renderProgress();
   }
@@ -403,6 +409,17 @@ export function createReceiveView(app) {
     renderButtons();
     renderEngine(false);
     app.setBusy(false);
+  }
+
+  /**
+   * Lets the camera go once nothing is left to receive, and says whether it
+   * was on. While another transfer is still on its way the codes keep being
+   * read: it is let go when the last of them has arrived.
+   */
+  function releaseCamera() {
+    if (!scanner || receiver.pending().length > 0) return false;
+    stopScanning();
+    return true;
   }
 
   function onCameraEnd() {

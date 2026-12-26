@@ -198,7 +198,10 @@ export class App {
   /** A view that runs a transfer or a scan holds the page for as long as it lasts. */
   setBusy(busy) {
     this._busy = busy;
-    if (busy) this.idleReset();
+    // A scan or a transfer can outlast the idle time with nobody touching the
+    // page, so the idle time is counted afresh when it ends: what has just been
+    // received is not wiped at the next check for having taken long to arrive.
+    this.idleReset();
   }
 
   /**

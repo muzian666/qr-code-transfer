@@ -56,6 +56,9 @@ const encode = (text) => new TextEncoder().encode(text);
 // Test input only; not a credential for anything.
 const OTHER_PASSPHRASE = 'a different unit-test pass phrase';
 
+/** What the page adds once a transfer has arrived and the camera went off with it. */
+const CAMERA_OFF = '摄像头已自动关闭，需要再接收时再点「开始扫描」。';
+
 /** Makes a transfer on a device that is then switched off, and returns what its screen showed. The device is switched off even when making the transfer fails: a page left on would keep its timers running. */
 async function sendFrom(make) {
   const sender = openDevice();
@@ -206,7 +209,7 @@ test('by default a text can be shown and copied as it arrives, the comparison is
   assert.deepEqual(chips(card), ['待核对']);
   assert.ok(textIn(card.querySelector('.field__hint')).includes('尚未核对'));
   assert.equal(card.querySelector('.fingerprint'), null, 'and its check code is not on this screen before the comparison');
-  assert.equal(textIn(document.querySelector('#main .callout--ok')), '接收完成。文本可以直接显示和复制；也可以对照发送端核对校验码。');
+  assert.equal(textIn(document.querySelector('#main .callout--ok')), `接收完成。文本可以直接显示和复制；也可以对照发送端核对校验码。${CAMERA_OFF}`);
   click(buttonNamed(card, '显示'));
   assert.equal(card.querySelector('textarea').value, MESSAGE);
   // Hidden again when the window loses focus, and copying reveals nothing.
@@ -263,7 +266,7 @@ test('by default a text can be shown and copied as it arrives, the comparison is
   assert.equal(findButton(waiting, '显示'), null, 'it waits');
   assert.equal(findButton(waiting, '复制'), null);
   assert.ok(textIn(waiting.querySelector('.field__hint')).includes('文本保持隐藏'));
-  assert.equal(textIn(document.querySelector('#main .callout--ok')), '接收完成。请对照发送端核对校验码，通过后才能显示和复制。');
+  assert.equal(textIn(document.querySelector('#main .callout--ok')), `接收完成。请对照发送端核对校验码，通过后才能显示和复制。${CAMERA_OFF}`);
   verifyWith(waiting, other.fingerprint);
   click(buttonNamed(waiting, '显示'));
   assert.equal(waiting.querySelector('textarea').value, '另一段文本，在打开设置之后到达。');
@@ -435,7 +438,7 @@ test('what was encrypted is not marked, and a passphrase already typed does not 
   await receivedItem(document);
   assert.equal(app.staging.list()[0].encrypted, true);
   assert.deepEqual(chips(document.querySelector('#main .item')), ['待核对'], 'nothing about it being in the clear');
-  assert.equal(textIn(document.querySelector('#main .callout--ok')), '接收完成。文本可以直接显示和复制；也可以对照发送端核对校验码。');
+  assert.equal(textIn(document.querySelector('#main .callout--ok')), `接收完成。文本可以直接显示和复制；也可以对照发送端核对校验码。${CAMERA_OFF}`);
 
   // The passphrase is still in use. A transfer that needs none is not asked about it.
   stopCamera(document);
@@ -949,6 +952,131 @@ test('a camera that will not open is explained, and a simpler request is tried f
   await waitFor(running, 'the camera to start with the simpler request');
   assert.deepEqual(requests[1], { audio: false, video: true });
   stopCamera(document);
+});
+
+test('the camera is let go once everything being received has arrived, and stays off until it is started again', async (t) => {
+  const sent = await sendFrom((device) => sendText(device, MESSAGE));
+  const device = openDevice();
+  t.after(() => device.environment.dispose());
+  const { app, document, environment } = device;
+  const view = openReceive(device);
+  confirmPassphrase(document, sent.passphrase);
+  const stream = await scanCodes(device, sent.frames);
+  const running = () => buttonNamed(view, '停止扫描').hidden === false;
+  assert.equal(running(), true);
+
+  // It arrives, and the camera is let go with it: the preview goes, the start control is back, and the
+  // page says both that it has arrived and that the camera is off.
+  await receivedItem(document);
+  assert.equal(stream.stopped, 1, 'released as soon as the transfer has arrived');
+  assert.equal(document.querySelector('#main video').srcObject, null);
+  assert.equal(view.querySelector('.scan').hidden, true, 'the preview goes');
+  assert.equal(running(), false);
+  assert.equal(buttonNamed(view, '开始扫描').hidden, false, 'and it can be started again');
+  assert.ok(![...view.querySelectorAll('.field__hint')].some((hint) => textIn(hint).startsWith('识别引擎：')), 'nothing names a running decoder');
+  assert.equal(app.busy, false, 'nothing runs any more');
+  assert.equal(textIn(document.querySelector('#main .callout--ok')), `接收完成。文本可以直接显示和复制；也可以对照发送端核对校验码。${CAMERA_OFF}`);
+  assert.deepEqual(app.staging.list()[0].bytes, encode(MESSAGE));
+
+  // It stays off: nothing asks for the camera again, whatever is shown to it from here on.
+  let asked = 0;
+  environment.getUserMedia = async () => {
+    asked += 1;
+    return createCameraStream();
+  };
+  await sleep(300);
+  assert.equal(asked, 0, 'the camera is not asked for again by itself');
+  assert.equal(stream.stopped, 1, 'and what was released stays released');
+  assert.equal(running(), false);
+
+  // Started again by hand, it reads the next transfer, and is let go once more when that has arrived.
+  const next = await sendFrom((device) => sendText(device, '下一段内容，重新开始扫描之后到达。'));
+  confirmPassphrase(document, next.passphrase);
+  const again = await scanCodes(device, next.frames);
+  assert.equal(running(), true);
+  await waitFor(() => app.staging.count() === 2, 'the next text to arrive');
+  assert.equal(again.stopped, 1, 'let go again once it has');
+  assert.equal(running(), false);
+  assert.deepEqual(app.staging.list()[0].bytes, encode('下一段内容，重新开始扫描之后到达。'));
+
+  // Two transfers on their way at once: the first to arrive leaves the camera on, because the other is
+  // still being received and its codes keep being read.
+  const first = await sendFrom((device) => sendText(device, '同时接收的第一段。'));
+  const last = await sendFrom((device) => sendText(device, '同时接收的第二段，口令要稍后才输入。'));
+  confirmPassphrase(document, first.passphrase);
+  const both = await scanCodes(device, [...first.frames, ...last.frames]);
+  await waitFor(() => app.staging.count() === 3, 'the first of the two to arrive');
+  assert.deepEqual(app.staging.list()[0].bytes, encode('同时接收的第一段。'));
+  assert.equal(both.stopped, 0, 'the camera stays on for the other');
+  assert.equal(running(), true);
+  assert.equal(app.busy, true);
+  // The other arrives once its passphrase is typed, and that is what lets the camera go.
+  confirmPassphrase(document, last.passphrase);
+  await waitFor(() => app.staging.count() === 4, 'the second of the two to arrive');
+  assert.equal(both.stopped, 1, 'let go once the last of them has arrived');
+  assert.equal(running(), false);
+
+  // Read from images, there is no camera to let go, and nothing is said about one.
+  const fromImages = await sendFrom((device) => sendText(device, '从图片识别进来的一段。'));
+  confirmPassphrase(document, fromImages.passphrase);
+  const picker = view.querySelector('input[type=file]');
+  const image = imageFile({ name: 'code.png' });
+  environment.imageBitmaps.set(image, fromImages.frames[0].canvas);
+  picker.files = [image];
+  picker.dispatchEvent(new StandInEvent('change', { bubbles: true }));
+  await waitFor(() => app.staging.count() === 5, 'the text read from the image');
+  assert.equal(textIn(document.querySelector('#main .callout--ok')), '接收完成。文本可以直接显示和复制；也可以对照发送端核对校验码。');
+  assert.equal(running(), false);
+
+  // What cannot be kept has not been received: the staging area is full, so the codes will have to be
+  // shown again, and the camera stays on for them.
+  const overflow = await sendFrom((device) => sendText(device, '暂留区满了之后到达的一段。'));
+  while (app.staging.count() < 20) app.staging.add({ kind: KIND.TEXT, name: '', bytes: new Uint8Array(1), sha256: '00' });
+  confirmPassphrase(document, overflow.passphrase);
+  const full = await scanCodes(device, overflow.frames);
+  await waitFor(() => notices(document).some((notice) => notice.includes('暂留区已满')), 'the staging area to refuse it');
+  assert.equal(app.staging.count(), 20);
+  assert.equal(full.stopped, 0, 'the camera stays on');
+  assert.equal(running(), true);
+  assert.equal(app.busy, true);
+});
+
+test('a transfer that took longer than the idle time to arrive is not wiped as it arrives', async (t) => {
+  const sent = await sendFrom((device) => sendText(device, MESSAGE));
+  const device = openDevice();
+  t.after(() => device.environment.dispose());
+  const { app, document } = device;
+  const realNow = Date.now;
+  let ahead = 0;
+  Date.now = () => realNow() + ahead;
+  t.after(() => {
+    Date.now = realNow;
+  });
+  app.settings.autoWipeMinutes = 5;
+
+  // The camera looks at nothing for longer than the idle time: a scan is never interrupted.
+  openReceive(device);
+  confirmPassphrase(document, sent.passphrase);
+  const stream = await scanCodes(device, [{ canvas: createCanvas() }]);
+  ahead = 6 * 60_000;
+  app._checkIdle();
+  assert.equal(buttonNamed(document.querySelector('#main'), '停止扫描').hidden, false, 'the scan goes on');
+
+  // The codes are shown at last and the transfer arrives. With the scan over the page is no longer
+  // held, and what has arrived gets its whole idle time from that moment on.
+  stream.frame = sent.frames[0].canvas;
+  await receivedItem(document);
+  assert.equal(stream.stopped, 1, 'the scan is over');
+  assert.equal(app.busy, false);
+  app._checkIdle();
+  assert.equal(app.staging.count(), 1, 'not wiped for having taken long to arrive');
+  ahead += 4 * 60_000;
+  app._checkIdle();
+  assert.equal(app.staging.count(), 1);
+  assert.ok(toasts(document).some((toast) => toast.includes('再有1分钟')), 'the warning comes in time');
+  ahead += 60_000 + 1_000;
+  app._checkIdle();
+  assert.equal(app.staging.count(), 0, 'and the time is up all the same');
 });
 
 test('a page that is not a secure context offers no camera, and says why', async (t) => {

@@ -127,6 +127,9 @@ of a SHA-256 over the content's hash, its name, its type and its length, so a tr
 3. Multi-frame content is split into segments, deduplicated, and reassembled out of order automatically; scanning the same frame twice is harmless.
    A wrong passphrase reports "incorrect passphrase"; just enter it again. Codes forged with a transfer's salt are reported the same way,
    once; the transfer's own frames then clear the report by themselves.
+4. Once everything that is being received has arrived, the camera is released on its own and stays off until "Start scanning" is pressed
+   again. To receive more, start scanning again and show the next codes. The camera stays on while another transfer is still on its way,
+   and after a transfer that failed or could not be kept because the staging area is full: those codes have to be shown again.
 
 What arrived without a passphrase is marked "not encrypted" on the item and in the staging area. Nothing shows where such content came from,
 so compare the check code with the sender's screen before you copy, forward, or trust it. In fact the page lets nothing at all be shown,
@@ -259,7 +262,7 @@ make all checksums     # three static binaries (this machine, linux/amd64, linux
 npm run verify:vendor  # verify every third-party file
 ```
 
-The Node suite totals 184 cases covering the protocol in both kinds of transfer, QR encoding and decoding, the capacity table, the passphrase policy, the check code,
+The Node suite totals 186 cases covering the protocol in both kinds of transfer, QR encoding and decoding, the capacity table, the passphrase policy, the check code,
 receive sessions, image decoding, and UI flows; the Go tests cover the static server's behaviour and response headers, plus "the binary's contents are byte-for-byte identical to the source directory".
 The protocol also ships a set of **interoperability test vectors**: key derivation for both passphrase forms was cross-checked against Go's `x/crypto/argon2`,
 and a whole frame of each kind, encrypted and unencrypted, of protocol versions 1 and 2, can be rebuilt from the specification alone.

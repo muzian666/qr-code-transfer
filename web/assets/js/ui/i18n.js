@@ -819,6 +819,10 @@ export const STRINGS = Object.freeze({
     en: 'The camera cannot be opened.',
     zh: '无法打开摄像头。',
   },
+  'receive.camera.released': {
+    en: 'The camera has been switched off; it stays off until you start scanning again.',
+    zh: '摄像头已自动关闭，需要再接收时再点「开始扫描」。',
+  },
   'camera.unsupported': {
     en: 'This browser, opened this way, cannot use a camera.',
     zh: '当前浏览器或访问方式不支持调用摄像头。',

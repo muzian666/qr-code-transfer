@@ -1,10 +1,10 @@
-// Command qrt serves the QR Transfer (隔网传码) web application on the local
+// Command helio serves the Heliograph (日光传信) web application on the local
 // machine. It is the only piece that has to be installed on an offline
 // computer: one static binary with the whole application embedded.
 //
-//	qrt                  listen on 127.0.0.1:8765
-//	qrt -addr 127.0.0.1:9000
-//	qrt -open            also open the page in the default browser
+//	helio                listen on 127.0.0.1:8765
+//	helio -addr 127.0.0.1:9000
+//	helio -open          also open the page in the default browser
 package main
 
 import (
@@ -20,8 +20,8 @@ import (
 	"runtime"
 	"time"
 
-	"github.com/muzian666/qr-code-transfer"
-	"github.com/muzian666/qr-code-transfer/internal/server"
+	"github.com/muzian666/heliograph"
+	"github.com/muzian666/heliograph/internal/server"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
@@ -40,13 +40,13 @@ func main() {
 		return
 	}
 	if err := run(*addr, *open); err != nil {
-		fmt.Fprintf(os.Stderr, "qrt: %v\n", err)
+		fmt.Fprintf(os.Stderr, "helio: %v\n", err)
 		os.Exit(1)
 	}
 }
 
 func run(addr string, open bool) error {
-	web, err := qrt.Web()
+	web, err := heliograph.Web()
 	if err != nil {
 		return fmt.Errorf("embedded web application is missing: %w", err)
 	}
@@ -66,7 +66,7 @@ func run(addr string, open bool) error {
 	if !isLoopback(listener.Addr()) {
 		fmt.Fprintf(os.Stderr, "warning: listening on %s — other devices on the LAN can also open this page.\n", listener.Addr())
 	}
-	fmt.Fprintf(os.Stderr, "QR Transfer (隔网传码) %s is running: %s\nPress Ctrl+C to stop.\n", version, pageURL)
+	fmt.Fprintf(os.Stderr, "Heliograph (日光传信) %s is running: %s\nPress Ctrl+C to stop.\n", version, pageURL)
 
 	srv := &http.Server{
 		Handler:           handler,

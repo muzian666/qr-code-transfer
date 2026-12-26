@@ -10,7 +10,7 @@ import (
 	"testing"
 	"testing/fstest"
 
-	qrt "github.com/muzian666/qr-code-transfer"
+	"github.com/muzian666/heliograph"
 )
 
 func testFS() fs.FS {
@@ -232,7 +232,7 @@ func mustRead(t *testing.T, fsys fs.FS, name string) string {
 
 // The binary is only useful if everything the page needs is inside it.
 func TestEmbeddedApplicationIsComplete(t *testing.T) {
-	web, err := qrt.Web()
+	web, err := heliograph.Web()
 	if err != nil {
 		t.Fatalf("Web: %v", err)
 	}

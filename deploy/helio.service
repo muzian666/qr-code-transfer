@@ -1,10 +1,10 @@
-# QR Transfer (隔网传码) — air-gapped local web application
+# Heliograph (日光传信) — air-gapped local web application
 #
 # Install:
-#   sudo install -D -o root -g root -m 0755 qrt-linux-amd64 /opt/qrt/qrt
-#   sudo install -D -o root -g root -m 0644 qrt.service /etc/systemd/system/qrt.service
+#   sudo install -D -o root -g root -m 0755 helio-linux-amd64 /opt/helio/helio
+#   sudo install -D -o root -g root -m 0644 helio.service /etc/systemd/system/helio.service
 #   sudo systemctl daemon-reload
-#   sudo systemctl enable --now qrt
+#   sudo systemctl enable --now helio
 # Then open http://127.0.0.1:8765 in the browser.
 #
 # The service only reads its own embedded files and listens on loopback. The
@@ -13,13 +13,13 @@
 # runs as a throwaway user, with no capabilities, under a system call filter.
 
 [Unit]
-Description=QR Code Transfer local web app
-Documentation=https://github.com/muzian666/qr-code-transfer
+Description=Heliograph local web app
+Documentation=https://github.com/muzian666/heliograph
 After=network.target
 
 [Service]
 Type=simple
-ExecStart=/opt/qrt/qrt -addr 127.0.0.1:8765
+ExecStart=/opt/helio/helio -addr 127.0.0.1:8765
 Restart=on-failure
 RestartSec=2
 

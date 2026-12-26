@@ -1,4 +1,4 @@
-# QR Transfer (隔网传码)
+# Heliograph · 日光传信
 
 <p align="right">
   <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a>
@@ -14,6 +14,9 @@ Nothing has to be typed on the receiving side unless you choose to protect the t
 
 The typical setting is a controlled trading computer: wallet addresses, identity details, configuration snippets, or small files need to be brought in from the outside,
 while the machine itself is offline with storage devices disabled. QR codes are a one-way optical channel; no network is ever involved.
+
+The name comes from the **heliograph**, the nineteenth-century device that sent messages between hilltops with flashes of reflected sunlight.
+Here the flashes are QR codes on a screen, and what they cross is not a valley but the air gap.
 
 ## Three ground rules
 
@@ -35,7 +38,7 @@ The page is fully static; any of the three will do:
 | Device | How |
 | --- | --- |
 | Offline Linux / Ubuntu (the controlled computer) | Install a single static executable — see [the next section](#deploying-on-an-offline-linux) |
-| macOS / any dev machine with Go | `make build` and run `./dist/qrt`, or simply `make run` |
+| macOS / any dev machine with Go | `make build` and run `./dist/helio`, or simply `make run` |
 | A phone or another computer | Put the `web/` directory on any static server. The page has no backend dependency |
 
 **Cameras and HTTPS:** a browser only lets `localhost` or HTTPS pages touch the camera.
@@ -49,21 +52,21 @@ The executable embeds the entire web application; the target machine needs **no 
 
 ```bash
 # 1. Build on a machine with network access (Go 1.22 or newer)
-git clone https://github.com/muzian666/qr-code-transfer.git
-cd qr-code-transfer
+git clone https://github.com/muzian666/heliograph.git
+cd heliograph
 make linux checksums
-ls dist          # qrt-linux-amd64  qrt-linux-arm64  SHA256SUMS
+ls dist          # helio-linux-amd64  helio-linux-arm64  SHA256SUMS
 
 # 2. Carry the files to the offline machine through your organisation's approval process; verify, then install
-#    (needed: the binary, SHA256SUMS, and deploy/qrt.service from the repository)
+#    (needed: the binary, SHA256SUMS, and deploy/helio.service from the repository)
 sha256sum -c --ignore-missing SHA256SUMS      # should print OK
 
 # 3. Install and start
-sudo install -D -o root -g root -m 0755 qrt-linux-amd64 /opt/qrt/qrt
-sudo install -D -o root -g root -m 0644 qrt.service /etc/systemd/system/qrt.service
+sudo install -D -o root -g root -m 0755 helio-linux-amd64 /opt/helio/helio
+sudo install -D -o root -g root -m 0644 helio.service /etc/systemd/system/helio.service
 sudo systemctl daemon-reload
-sudo systemctl enable --now qrt
-systemctl status qrt --no-pager
+sudo systemctl enable --now helio
+systemctl status helio --no-pager
 
 # 4. Open it in this machine's browser
 xdg-open http://127.0.0.1:8765
@@ -73,11 +76,11 @@ Notes:
 
 - `SHA256SUMS` travels with the binary and only guards against corruption in transit. To confirm the file has not been swapped,
   compare the hashes through a second channel (for example the `sha256sum` output on the build machine).
-- `deploy/qrt.service` is a hardened systemd unit: the service runs as a temporary user, holds no capabilities,
-  is confined by a system call filter, and sees the file system read-only. `systemd-analyze security qrt` rates the overall exposure 1.2 (OK).
+- `deploy/helio.service` is a hardened systemd unit: the service runs as a temporary user, holds no capabilities,
+  is confined by a system call filter, and sees the file system read-only. `systemd-analyze security helio` rates the overall exposure 1.2 (OK).
 - By default the server listens on `127.0.0.1:8765` only, so only this machine can open the page. If other LAN devices genuinely need it,
   start with `-addr 0.0.0.0:8765`; the program prints a warning. Beyond transport encryption the page then has no access control.
-- Without systemd it also runs directly: `/opt/qrt/qrt` (add `-open` to open the browser too).
+- Without systemd it also runs directly: `/opt/helio/helio` (add `-open` to open the browser too).
 - If nothing can be installed at all, running `python3 -m http.server 8765 --bind 127.0.0.1` inside the `web/` directory also serves the page.
   This is the fallback of last resort: `index.html` carries its own content security policy, but the server-issued
   `Clear-Site-Data`, `Permissions-Policy`, and similar response headers are missing.
@@ -263,7 +266,7 @@ and a whole frame of each kind, encrypted and unencrypted, of protocol versions 
 ## Directory layout
 
 ```
-cmd/qrt/              server entry point
+cmd/helio/            server entry point
 internal/server/      static file server and security response headers
 embed.go              embeds web/ into the binary (the application's own files only)
 web/                  the web application, vanilla ES modules
@@ -272,7 +275,7 @@ web/                  the web application, vanilla ES modules
   assets/js/ui/       the interface
   assets/js/core/     staging area
   vendor/             third-party libraries and their verification manifest
-deploy/qrt.service    systemd unit file
+deploy/helio.service  systemd unit file
 tests/                Node tests
 tools/                third-party library verification tools
 docs/SECURITY.md      security design and protocol specification

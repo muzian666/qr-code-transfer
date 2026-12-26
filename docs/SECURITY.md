@@ -4,7 +4,7 @@
   <strong>English</strong> · <a href="SECURITY.zh-CN.md">简体中文</a>
 </p>
 
-This document explains what QR Transfer protects, how it protects it, what it can and cannot defend against, and gives the complete specification of versions 1 and 2 of the transfer protocol, for audits and independent implementations. Usage and deployment are covered in the [README](../README.md).
+This document explains what Heliograph protects, how it protects it, what it can and cannot defend against, and gives the complete specification of versions 1 and 2 of the transfer protocol, for audits and independent implementations. Usage and deployment are covered in the [README](../README.md).
 
 ## 1. Security goals
 
@@ -50,8 +50,8 @@ What it does **not** protect against is covered in [section 8](#8-known-limitati
 | Part | Responsibility |
 | --- | --- |
 | Web page `web/` | Everything: encoding, encryption, display, scanning, decryption, verification, staging, forwarding |
-| Server `qrt` | A static server that only serves the page's files. No API, no request bodies read, no logs |
-| `deploy/qrt.service` | Hardened systemd unit that runs the server with least privilege |
+| Server `helio` | A static server that only serves the page's files. No API, no request bodies read, no logs |
+| `deploy/helio.service` | Hardened systemd unit that runs the server with least privilege |
 
 The server accepts only GET and HEAD, serves only files with whitelisted extensions, and listens on `127.0.0.1` only by default.
 Data never passes through the server: the page's content security policy sets `connect-src 'none'`, so scripts cannot send anything
@@ -554,7 +554,7 @@ What it does **not** guard against:
 - The systemd unit runs the server as a dynamically allocated temporary user with an empty `CapabilityBoundingSet=`, enabling
   `NoNewPrivileges`, `ProtectSystem=strict` (read-only file system), `ProtectHome`, `PrivateTmp`, `PrivateDevices`,
   `MemoryDenyWriteExecute`, a system call filter, and address family restrictions. Tested on systemd 257: the service runs normally,
-  the process's effective capability set is empty, the seccomp filter is active, and `systemd-analyze security qrt` rates the
+  the process's effective capability set is empty, the seccomp filter is active, and `systemd-analyze security helio` rates the
   overall exposure 1.2 (OK).
 - Only the application's own files are embedded in the binary. The build checks "the binary's contents = the source directory";
   state files that dev tools write next to the sources never make it into the binary.

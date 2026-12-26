@@ -1,4 +1,4 @@
-# 隔网传码 · QR Transfer
+# 日光传信 · Heliograph
 
 <p align="right">
   <a href="README.md">English</a> · <strong>简体中文</strong>
@@ -14,6 +14,9 @@
 
 典型场景是受控的交易电脑：需要从外界带入钱包地址、身份信息、配置片段或小文件，
 但机器本身断网、禁用存储设备。二维码是单向的光学通道，不经过任何网络。
+
+名字来自 **heliograph（日光反射信号机）**：十九世纪的人们用镜子把阳光的闪烁变成跨越山谷的电报。
+这里闪烁的是屏幕上的二维码，跨过的不是山谷，而是隔离网。
 
 ## 三条底线
 
@@ -35,7 +38,7 @@
 | 设备 | 做法 |
 | --- | --- |
 | 离线的 Linux / Ubuntu（受控电脑） | 安装单个静态可执行文件，见[下一节](#在离线的-linux-上部署) |
-| macOS / 有 Go 的开发机 | `make build` 后运行 `./dist/qrt`，或直接 `make run` |
+| macOS / 有 Go 的开发机 | `make build` 后运行 `./dist/helio`，或直接 `make run` |
 | 手机、另一台电脑 | 把 `web/` 目录放到任意静态服务器上。页面没有后端依赖 |
 
 **摄像头与 HTTPS：** 浏览器只允许 `localhost` 或 HTTPS 页面调用摄像头。
@@ -49,21 +52,21 @@
 
 ```bash
 # 1. 在一台联网的机器上构建（需要 Go 1.22 或更高）
-git clone https://github.com/muzian666/qr-code-transfer.git
-cd qr-code-transfer
+git clone https://github.com/muzian666/heliograph.git
+cd heliograph
 make linux checksums
-ls dist          # qrt-linux-amd64  qrt-linux-arm64  SHA256SUMS
+ls dist          # helio-linux-amd64  helio-linux-arm64  SHA256SUMS
 
 # 2. 按单位的审批流程，把所需文件带到离线机器，先校验再安装
-#    （需要：二进制、SHA256SUMS、仓库里的 deploy/qrt.service）
+#    （需要：二进制、SHA256SUMS、仓库里的 deploy/helio.service）
 sha256sum -c --ignore-missing SHA256SUMS      # 应当输出 OK
 
 # 3. 安装并启动
-sudo install -D -o root -g root -m 0755 qrt-linux-amd64 /opt/qrt/qrt
-sudo install -D -o root -g root -m 0644 qrt.service /etc/systemd/system/qrt.service
+sudo install -D -o root -g root -m 0755 helio-linux-amd64 /opt/helio/helio
+sudo install -D -o root -g root -m 0644 helio.service /etc/systemd/system/helio.service
 sudo systemctl daemon-reload
-sudo systemctl enable --now qrt
-systemctl status qrt --no-pager
+sudo systemctl enable --now helio
+systemctl status helio --no-pager
 
 # 4. 在这台机器的浏览器里打开
 xdg-open http://127.0.0.1:8765
@@ -73,11 +76,11 @@ xdg-open http://127.0.0.1:8765
 
 - `SHA256SUMS` 与二进制一起携带，只能防止传输损坏。要确认文件没有被替换，
   请通过另一条渠道（例如构建机上的 `sha256sum` 输出）核对哈希值。
-- `deploy/qrt.service` 是加固过的 systemd 单元：服务以临时用户运行，没有任何 capability，
-  受系统调用过滤约束，文件系统对它只读。`systemd-analyze security qrt` 的总体暴露级别为 1.2（OK）。
+- `deploy/helio.service` 是加固过的 systemd 单元：服务以临时用户运行，没有任何 capability，
+  受系统调用过滤约束，文件系统对它只读。`systemd-analyze security helio` 的总体暴露级别为 1.2（OK）。
 - 默认只监听 `127.0.0.1:8765`，只有本机能打开。若确有需要让局域网内其他设备打开，
   用 `-addr 0.0.0.0:8765` 启动，程序会打印警告；此时页面没有传输加密以外的访问控制。
-- 不用 systemd 也可以直接运行：`/opt/qrt/qrt`（加 `-open` 会顺带打开浏览器）。
+- 不用 systemd 也可以直接运行：`/opt/helio/helio`（加 `-open` 会顺带打开浏览器）。
 - 实在没有安装权限时，在 `web/` 目录里执行 `python3 -m http.server 8765 --bind 127.0.0.1`
   也能打开页面。这是退而求其次的做法：`index.html` 自带内容安全策略，但没有服务端发出的
   `Clear-Site-Data`、`Permissions-Policy` 等响应头。
@@ -143,7 +146,7 @@ xdg-open http://127.0.0.1:8765
 | --- | --- | --- |
 | 当前版本 | 当前版本 | 校验码覆盖内容、文件名、类型和长度 |
 | 协议版本 2 之前 | 当前版本 | 可以接收。校验码就是内容的 SHA-256，和旧发送端屏幕上显示的一致：打开发送端的完整 SHA-256，输入前 8 位和后 8 位。接收端会在输入框下说明这一点 |
-| 当前版本 | 协议版本 2 之前 | 旧接收端提示「扫到的二维码来自更新版本的隔网传码」，无法接收，需要先升级接收端 |
+| 当前版本 | 协议版本 2 之前 | 旧接收端提示「扫到的二维码来自更新版本的日光传信」，无法接收，需要先升级接收端 |
 
 **口令的换算规则。** 第一个提交（`b67d09c`）的版本把口令原样用于派生密钥，
 此后的版本不区分大小写、忽略符号，新发的帧带有 KDF 编号 `02`。两端版本不一致时：
@@ -253,7 +256,7 @@ Go 测试覆盖静态服务器的行为、响应头，以及「二进制里的�
 ## 目录结构
 
 ```
-cmd/qrt/              服务端程序入口
+cmd/helio/            服务端程序入口
 internal/server/      静态文件服务器与安全响应头
 embed.go              把 web/ 嵌入二进制（只嵌应用自身的文件）
 web/                  网页应用，原生 ES 模块
@@ -262,7 +265,7 @@ web/                  网页应用，原生 ES 模块
   assets/js/ui/       界面
   assets/js/core/     暂留区
   vendor/             第三方库及校验清单
-deploy/qrt.service    systemd 单元文件
+deploy/helio.service  systemd 单元文件
 tests/                Node 测试
 tools/                第三方库校验工具
 docs/SECURITY.md      安全设计与协议规范

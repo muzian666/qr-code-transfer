@@ -14,24 +14,24 @@ export const STRINGS = Object.freeze({
   // --- document and shell -----------------------------------------------------
 
   'doc.title': {
-    en: 'QR Transfer · Air-gapped QR transfer',
-    zh: '隔网传码 · 隔网二维码传输',
+    en: 'Heliograph · Air-gapped QR transfer',
+    zh: '日光传信 · 隔网二维码传输',
   },
   'brand.name': {
-    en: 'QR Transfer',
-    zh: '隔网传码',
+    en: 'Heliograph',
+    zh: '日光传信',
   },
   'brand.tag': {
     en: 'AIR-GAPPED',
-    zh: 'QR TRANSFER',
+    zh: 'HELIOGRAPH',
   },
   'brand.homeTitle': {
     en: 'Back to the start (the page does not reload)',
     zh: '返回首页（不会刷新页面）',
   },
   'brand.homeAria': {
-    en: 'QR Transfer, back to the start',
-    zh: '隔网传码，返回首页',
+    en: 'Heliograph, back to the start',
+    zh: '日光传信，返回首页',
   },
   'top.actions': {
     en: 'Global actions',
@@ -704,12 +704,12 @@ export const STRINGS = Object.freeze({
     zh: '暂留区已满，请先打开暂留区清理，再重新接收。',
   },
   'notice.unsupportedVersion': {
-    en: 'These codes come from a newer version of QR Transfer; update the program on this machine.',
-    zh: '扫到的二维码来自更新版本的隔网传码，请升级本机的程序。',
+    en: 'These codes come from a newer version of Heliograph; update the program on this machine.',
+    zh: '扫到的二维码来自更新版本的日光传信，请升级本机的程序。',
   },
   'notice.unsupportedKdf': {
-    en: 'These codes come from a newer version of QR Transfer, or use a protection this machine does not support; update the program.',
-    zh: '扫到的二维码来自更新版本的隔网传码，或用了本机不支持的保护方式。请升级本机的程序。',
+    en: 'These codes come from a newer version of Heliograph, or use a protection this machine does not support; update the program.',
+    zh: '扫到的二维码来自更新版本的日光传信，或用了本机不支持的保护方式。请升级本机的程序。',
   },
   'notice.busy': {
     en: 'Too many transfers are being received at once; new codes are being ignored.',
@@ -985,8 +985,8 @@ export const STRINGS = Object.freeze({
     zh: '在发送端屏幕上找到「校验码」，输入它的前 {n} 位和后 {n} 位。核对通过后才能显示或下载。',
   },
   'verify.hint.legacy': {
-    en: 'This transfer comes from an older version of QR Transfer, whose screen shows only 4 characters at each end. Open its full SHA-256 and type the first {n} and last {n} characters.',
-    zh: '这次传输来自旧版本的隔网传码，发送端只显示前后各 4 位。请打开发送端的「完整 SHA-256」，输入前 {n} 位和后 {n} 位。',
+    en: 'This transfer comes from an older version of Heliograph, whose screen shows only 4 characters at each end. Open its full SHA-256 and type the first {n} and last {n} characters.',
+    zh: '这次传输来自旧版本的日光传信，发送端只显示前后各 4 位。请打开发送端的「完整 SHA-256」，输入前 {n} 位和后 {n} 位。',
   },
   'verify.first': {
     en: 'First {n}',

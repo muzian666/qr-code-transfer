@@ -42,7 +42,7 @@ export function createPassphraseField({
     id: inputId,
     class: 'input input--mono',
     type: 'password',
-    name: 'qrt-one-time-code',
+    name: 'helio-one-time-code',
     autocomplete: 'off',
     spellcheck: false,
     autocapitalize: 'characters',

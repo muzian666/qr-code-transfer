@@ -4,7 +4,7 @@
   <a href="SECURITY.md">English</a> · <strong>简体中文</strong>
 </p>
 
-本文说明隔网传码保护什么、怎么保护、防得住什么、防不住什么，并给出传输协议第 1、2 版的完整规范，
+本文说明日光传信保护什么、怎么保护、防得住什么、防不住什么，并给出传输协议第 1、2 版的完整规范，
 供审计和独立实现使用。使用和部署方法见 [README](../README.zh-CN.md)。
 
 ## 1. 安全目标
@@ -48,8 +48,8 @@
 | 部分 | 职责 |
 | --- | --- |
 | 网页 `web/` | 全部功能：编码、加密、显示、扫描、解密、核对、暂留、转发 |
-| 服务端 `qrt` | 只提供网页文件的静态服务器。没有 API，不读请求体，不记日志 |
-| `deploy/qrt.service` | systemd 加固单元，让服务端以最小权限运行 |
+| 服务端 `helio` | 只提供网页文件的静态服务器。没有 API，不读请求体，不记日志 |
+| `deploy/helio.service` | systemd 加固单元，让服务端以最小权限运行 |
 
 服务端只接受 GET 和 HEAD，只提供白名单扩展名的文件，默认只监听 `127.0.0.1`。
 数据从不经过服务端：页面的内容安全策略规定 `connect-src 'none'`，脚本不可能用 `fetch`、
@@ -516,7 +516,7 @@ check code  = SHA-256("QRT check code v2" ‖ 类型 ‖ 长度 ‖ 文件名长
   启用 `NoNewPrivileges`、`ProtectSystem=strict`（文件系统只读）、`ProtectHome`、
   `PrivateTmp`、`PrivateDevices`、`MemoryDenyWriteExecute`、系统调用过滤和地址族限制。
   在 systemd 257 下实测：服务正常运行，进程的有效能力集为空，seccomp 过滤器生效，
-  `systemd-analyze security qrt` 的总体暴露级别为 1.2（OK）。
+  `systemd-analyze security helio` 的总体暴露级别为 1.2（OK）。
 - 嵌入二进制的只有应用自己的文件。构建时会核对「二进制里的内容 = 源码目录」，
   开发工具写在源码目录旁边的状态文件不会被带进去。
 

@@ -1,8 +1,8 @@
-// Package qrt embeds the web application served by the qrt binary.
+// Package heliograph embeds the web application served by the helio binary.
 //
 // The web directory is the whole product surface: a single page that does all
 // encryption in the browser. The server around it has no API and no state.
-package qrt
+package heliograph
 
 import (
 	"embed"

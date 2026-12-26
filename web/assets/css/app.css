@@ -1261,6 +1261,17 @@ a {
   gap: 8px;
 }
 
+/* A foot given less than it is tall scrolls, and the controls would wait below the fold. They come
+   up under the check code, where they stay in sight; the protection line and the settings follow,
+   in reach of a scroll. send-stage.js marks the foot while the codes are drawn. */
+.stage__foot--short .check {
+  order: -2;
+}
+
+.stage__foot--short .stage__controls {
+  order: -1;
+}
+
 /* The QR settings, changed while the codes are shown. */
 .stage__options {
   display: flex;

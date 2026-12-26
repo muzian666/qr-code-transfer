@@ -54,7 +54,11 @@
  *   - An unencrypted frame that does not hold together is dropped on the spot,
  *     and the transfer is left exactly as it was.
  *   - Whatever unencrypted frames have stored is forgotten the moment an
- *     authenticated frame of the same transfer arrives.
+ *     authenticated frame of the same transfer arrives, and before that frame is
+ *     compared with any of it.
+ *   - A transfer that is over with nothing but clear content, arrived or
+ *     failed, is not over for an authenticated frame of its salt: the frame
+ *     takes the transfer over.
  *
  * What cannot be prevented is simpler: an unencrypted frame that does hold
  * together is received as what it claims to be, from whoever shows it. That is
@@ -330,7 +334,16 @@ export class ReceiverSession {
       }
     }
     transfer.lastSeenAt = this._now();
-    if (finished(transfer) || transfer.state === TRANSFER_STATE.ASSEMBLING) return null;
+    if (transfer.state === TRANSFER_STATE.ASSEMBLING) return null;
+    // A transfer is over for good once an authenticated frame has made it so.
+    // One that is over with nothing but clear content, arrived or failed, is owed
+    // nothing: an authenticated frame of its salt takes the transfer over, as it
+    // would have before anything of the clear had come.
+    if (finished(transfer) && (transfer.locked || kdfId === KDF_IDS.NONE)) return null;
+    if (finished(transfer)) {
+      this._reopen(transfer);
+      this._emit('progress', { transfer: snapshot(transfer) });
+    }
     // A transfer that has accepted an authenticated frame is that kind for good.
     // A frame of any other kind is left alone, whatever it says about itself.
     if (transfer.locked && transfer.kdfId !== kdfId) return null;
@@ -379,6 +392,15 @@ export class ReceiverSession {
       if (!(error instanceof ProtocolError)) console.error(error);
       return this._reject(transfer, unauthenticated, 'malformed');
     }
+    // An authenticated frame that got this far is real, and the transfer is its
+    // own from here: whatever unencrypted frames put there first is forgotten,
+    // before anything of theirs is held against it. Otherwise a forged frame in
+    // the clear, claiming another frame count or showing a manifest first, would
+    // make the transfer's own first frame look inconsistent. The clear may even
+    // have finished the transfer while this frame was waiting for its key: then
+    // the transfer is taken back first.
+    if (!unauthenticated && finished(transfer) && !transfer.locked) this._reopen(transfer);
+    if (!unauthenticated && transfer.unauthenticated) this._forgetContent(transfer);
     if (transfer.count !== 0 && decoded.count !== transfer.count) return this._reject(transfer, unauthenticated, 'inconsistent');
 
     let manifest = null;
@@ -402,10 +424,6 @@ export class ReceiverSession {
       index = decoded.index;
       chunk = decoded.chunk;
     }
-
-    // An authenticated frame that got this far is real, and the transfer is its
-    // own from here: whatever unencrypted frames put there first is forgotten.
-    if (!unauthenticated && transfer.unauthenticated) this._forgetContent(transfer);
 
     transfer.count = decoded.count;
     if (unauthenticated) transfer.unauthenticated = true;
@@ -646,6 +664,18 @@ export class ReceiverSession {
     transfer.receivedData = 0;
     transfer.bytesReceived = 0;
     transfer.unauthenticated = false;
+  }
+
+  /**
+   * Takes back a transfer that is over with nothing of it ever authenticated:
+   * what the clear frames left is forgotten, and it waits as a new one does.
+   * @param {Transfer} transfer
+   */
+  _reopen(transfer) {
+    this._forgetContent(transfer);
+    transfer.state = TRANSFER_STATE.AWAITING;
+    transfer.error = null;
+    transfer.completedAt = null;
   }
 
   _dropChunks(transfer) {

@@ -5,8 +5,10 @@
  * A card is only a view of an item in the staging area. Every time it acts
  * it asks the area for the item as it is now: an item deleted or cleared
  * elsewhere has had its bytes zeroed, and a card must go with it rather than
- * hand out zeros. Nothing shows where a transfer came from, so a text, like a
- * file, stays out of sight until the checksum has been compared.
+ * hand out zeros. Nothing shows where a transfer came from, so a file stays
+ * out of sight until the check code has been compared, and so does a text when
+ * a setting asks for it. Otherwise a text can be shown at once, and the
+ * comparison is offered all the same.
  */
 
 import { CHECK_CODE_CHARS } from '../protocol/checkcode.js';
@@ -25,11 +27,15 @@ export function createItemCard(app, entryId) {
   let unmask = null;
   let showVerify = false;
   let hashRevealed = false;
-  /** Whether the item was verified the last time this card was drawn. */
-  let drawnVerified = null;
+  /** What decides how an item is drawn: whether it was verified, and whether its kind waits for the check at all. */
+  const shapeOf = (entry) => `${entry.verified}|${entry.kind === KIND.FILE || app.settings.checkTexts}`;
+  let drawnShape = null;
 
   /** The item as it is stored now, or null once it has been deleted or cleared. */
   const live = () => app.staging.get(entryId);
+
+  /** A file always waits for its check code; a text waits too when a setting asks for it. */
+  const waitsForCheck = (entry) => entry.kind === KIND.FILE || app.settings.checkTexts;
 
   function release() {
     if (unmask) unmask();
@@ -62,7 +68,7 @@ export function createItemCard(app, entryId) {
     render();
     // The form with its own message is gone with the re-render, so say it here.
     app.toast(t('item.toast.verified'), 'ok');
-    element.querySelector('.item__actions .btn--primary')?.focus();
+    (element.querySelector('.item__actions .btn--primary') ?? element.querySelector('.item__actions .btn'))?.focus();
   }
 
   function fingerprintRow(entry, { revealable }) {
@@ -87,9 +93,11 @@ export function createItemCard(app, entryId) {
       element.hidden = true;
       return;
     }
-    drawnVerified = entry.verified;
+    const shape = shapeOf(entry);
+    drawnShape = shape;
     element.hidden = false;
     const isFile = entry.kind === KIND.FILE;
+    const waits = waitsForCheck(entry);
     const title = isFile ? entry.name || t('kind.unnamed') : t('kind.text');
     const chips = [];
     // Nothing shows where an unencrypted item came from, so it is marked wherever it is listed.
@@ -113,7 +121,14 @@ export function createItemCard(app, entryId) {
     const actions = h('div', { class: 'item__actions' });
     const forward = () => button(t('item.forward'), { size: 'sm', iconName: 'relay', onClick: withEntry((item) => app.forward(item)) });
     const verifyForm = () =>
-      createVerifyForm({ fingerprint: entry.fingerprint, legacy: entry.legacyCheck, onVerified, onMismatch: () => playTone('error') }).element;
+      createVerifyForm({
+        fingerprint: entry.fingerprint,
+        legacy: entry.legacyCheck,
+        // A text that can be shown anyway is not said to be held back until the code matches.
+        optional: !waits,
+        onVerified,
+        onMismatch: () => playTone('error'),
+      }).element;
     const verifyToggle = () =>
       button(showVerify ? t('item.verify.hide') : t('item.verify'), {
         size: 'sm',
@@ -142,9 +157,11 @@ export function createItemCard(app, entryId) {
         if (showVerify) detail.append(verifyForm());
         actions.append(verifyToggle(), forward());
       }
-    } else if (entry.verified) {
+    } else if (entry.verified || !waits) {
       // The bytes are asked for every time they are shown or copied, and the
-      // card goes with the item once that is gone.
+      // card goes with the item once that is gone. A text that has not been
+      // compared is shown with that said beside it, and the comparison offered;
+      // its check code stays off this screen until it is compared, as ever.
       const secret = createTextSecret({
         bytes: () => live()?.bytes ?? null,
         onGone: gone,
@@ -152,8 +169,12 @@ export function createItemCard(app, entryId) {
         onDecodeError: () => app.toast(t('item.toast.notText'), 'danger'),
       });
       unmask = app.addMask(() => secret.mask());
-      detail.append(secret.element, fingerprintRow(entry, { revealable: true }));
+      if (!entry.verified && showVerify) detail.append(verifyForm());
+      else if (!entry.verified) detail.append(h('p', { class: 'field__hint' }, t('item.text.unchecked')));
+      detail.append(secret.element);
+      if (entry.verified) detail.append(fingerprintRow(entry, { revealable: true }));
       actions.append(forward());
+      if (!entry.verified) actions.append(verifyToggle());
     } else {
       if (showVerify) detail.append(verifyForm());
       else detail.append(h('p', { class: 'field__hint' }, t('item.text.locked')));
@@ -167,11 +188,11 @@ export function createItemCard(app, entryId) {
   render();
   return {
     element,
-    /** Catches up with the item. Redrawn only when what the card shows has changed, so that a comparison half typed is not reset. */
+    /** Catches up with the item and with the setting. Redrawn only when what the card shows has changed, so that a comparison half typed is not reset. */
     refresh() {
       const entry = live();
       if (!entry) return gone();
-      if (drawnVerified !== entry.verified) render();
+      if (drawnShape !== shapeOf(entry)) render();
     },
     /** Takes the card out of the page for good, with everything it held: called when the item is deleted or cleared. */
     remove: gone,

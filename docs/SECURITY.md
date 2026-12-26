@@ -87,8 +87,9 @@ Every response carries a set of security headers:
 3. Three authentication failures in a row with no success mark the passphrase as wrong and prompt for re-entry. The key is kept all the same:
    the frames that failed may have been forged, and the transfer's first real frame picks it up again and withdraws the report.
 4. Once the manifest and all data frames have arrived, the content is assembled and its length and SHA-256 compared; only on a match is it delivered.
-5. What is delivered, text or file, waits in "pending verification": nothing is shown, copied or downloaded until the user types the check code
-   shown on the sender, which covers the name, the type, the length and the content.
+5. What is delivered waits in "pending verification". A file is not downloaded until the user types the check code shown on the sender,
+   which covers the name, the type, the length and the content. A text can be shown and copied as it arrives, with the comparison offered
+   all the same; with the setting "Check code required for texts too" on, it waits like a file.
 
 ## 5. The transfer protocol (versions 1 and 2)
 
@@ -293,7 +294,11 @@ and the salt of a transfer is printed in every one of its frames for all to read
   ones included, are ignored for it. One of its own frames relabelled as unencrypted is therefore never read as plaintext.
 - An unencrypted frame that does not hold together — malformed, inconsistent with the transfer, over the size limit — is dropped
   on the spot, and the transfer is left exactly as it was.
-- Whatever unencrypted frames have stored is forgotten the moment an authenticated frame of the same transfer arrives.
+- Whatever unencrypted frames have stored is forgotten the moment an authenticated frame of the same transfer arrives, and before
+  that frame is compared with any of it: shown ahead of the transfer's own frames, a forged frame count or a forged manifest
+  cannot make them look inconsistent.
+- A transfer that is over with nothing but clear content, arrived or failed, is not over for an authenticated frame of the same
+  salt: the frame takes the transfer over, as it would have before anything of the clear had come.
 
 What cannot be prevented is simpler: an unencrypted frame that does hold together is received as what it claims to be, from whoever
 shows it. That is what sending without a passphrase means, and it is why the page marks what arrived that way and asks for the check code.
@@ -436,8 +441,9 @@ transfer, with a new salt and a new key, rather than ever numbering twice under 
 other, so no one without the passphrase can change the name or the type. Someone *with* the passphrase — a relay that has read the
 codes, or anyone at all in an unencrypted transfer — can seal whatever manifest they like: the same content under another name, or
 as a text instead of a file. The AEAD cannot tell, and the content hash is the same. The only thing that can is the person at the
-receiver, so the number they compare is made from the name, the type, the length and the content together (section 7), and nothing
-received can be shown or downloaded until they have compared it.
+receiver, so the number they compare is made from the name, the type, the length and the content together (section 7). A file cannot be
+downloaded until they have compared it. A text can be shown before that, unless the setting "Check code required for texts too" is on,
+and the comparison is offered in either case.
 
 ## 7. Human verification of the check code
 
@@ -479,8 +485,9 @@ What it does **not** guard against:
 1. **By default nothing is encrypted.** The page sends in the clear unless a passphrase is asked for. A bystander who photographs
    the screen reads everything: content, file name, length, and order. Anyone who can show a code to the receiver's camera can put
    their own content into its staging area; it is marked "not encrypted", but otherwise received like anything else. The SHA-256
-   in the manifest is no defence, since the forger computes it too. The check code compared with the sender's screen is, and it is
-   asked for before anything is shown.
+   in the manifest is no defence, since the forger computes it too. The check code compared with the sender's screen is: a file waits
+   for it, and so does a text with the setting "Check code required for texts too" on. As the page opens, a text can be shown and
+   copied before it is compared — the operator's choice, and why the item stays marked "to verify" until then.
    For content that must stay secret, or must certainly have come from you, choose a passphrase.
 2. **Passphrase strength decides everything, in an encrypted transfer.** Strength estimation is heuristic; it cannot recognise dictionary words or names.
    Use the page's one-time passphrases (about 79 bits). A leaked passphrase means the whole transfer's content leaks, and there is
@@ -530,7 +537,7 @@ What it does **not** guard against:
 - **In memory, and only in memory.** No cookies, localStorage, sessionStorage, IndexedDB, Cache Storage, or Service Worker,
   and the page never uses the File System Access API either. Tests read the source and check these one by one.
 - **Masked by default.** Passphrases and received text are masked by default; switching to another window or tab re-masks them.
-  A received text is not in the page at all until its check code has been compared.
+  A received text is not in the page at all while it waits for its check code, nor until it is asked for.
 - **Auto-wipe.** 15 minutes of inactivity destroys everything by default (with a 1-minute warning); never fires mid-transfer
   or mid-scan.
 - **Leave protection.** With content in the staging area, input in progress, or a transfer partly received, refreshing and closing
@@ -561,7 +568,7 @@ What it does **not** guard against:
 
 ## 11. Verification
 
-**Automated tests** (`make test`): 180 Node cases and 9 Go cases, including
+**Automated tests** (`make test`): 184 Node cases and 9 Go cases, including
 
 - Protocol, both kinds of transfer: round trips, out-of-order frames, duplicates, unrelated QR codes mixed in; flipping any single byte
   of an encrypted frame means it is never accepted as that frame; forged manifests, chunks, lengths, and padding; a transfer that lies
@@ -578,15 +585,20 @@ What it does **not** guard against:
   fails the comparison with the real sending screen.
 - Unencrypted frames: they are read without any passphrase and carry the 16 bytes the tag would have taken; a frame that does not
   hold together is dropped and spoils nothing; an authenticated frame fixes the kind of its transfer, so a forged unencrypted frame
-  can neither be read into an encrypted one nor keep it from arriving; an encrypted frame shown under the salt of an unencrypted
-  transfer does not hold it up; nothing authenticates such a frame, so the checksum is all there is.
+  can neither be read into an encrypted one nor keep it from arriving — shown before an encrypted transfer's first frame, one that
+  claims another frame count or a manifest is thrown out by that frame, which arrives as if it had never been there, and a forged
+  clear transfer that has already arrived, or failed, does not keep the real frames out either; an encrypted
+  frame shown under the salt of an unencrypted transfer does not hold it up; nothing authenticates such a frame, so the checksum
+  is all there is.
 - Passphrases: interoperability between any case and symbol variants on the two ends (full-width characters included);
   version-1 frames are still received, frames with an altered KDF number are rejected; an unconfirmed weak passphrase cannot be
   sent, a confirmed one arrives as usual; a transfer is sent unencrypted only when the caller says so.
 - Interface: the sending page opens with no passphrase chosen, says what that means, and brings the passphrase back on request; the
   choice lasts for the page and follows the settings dialog; the sending screen and the received item both say when a transfer was
-  not encrypted; nothing received, text or file, is shown, copied or downloaded before its check code is compared, and eight
-  characters at each end are asked for; the sending page opens on the defaults for an ordinary camera; the frame interval, QR size and
+  not encrypted; a file is not downloaded before its check code is compared, with eight characters at each end asked for; a text
+  is shown and copied as it arrives, marked "to verify" with the comparison offered, and waits like a file with the setting
+  "Check code required for texts too" on, which holds back a text already on the page as well; the sending page opens on the
+  defaults for an ordinary camera; the frame interval, QR size and
   error-correction level change while the codes are shown, the new frames reassembling the content under the same passphrase; leaving
   the sending page while a transfer is prepared or a file read throws the late result away; leaving the receive page gives up what has
   not arrived and says so, a wipe and the idle timer cover it; a card goes with its item and never hands out zeroed bytes; a transfer
@@ -601,6 +613,14 @@ What it does **not** guard against:
   contacts no network, dynamically evaluates no code, and uses no weak randomness.
 - Go: the static server's status codes and response headers; the embedded content is complete and byte-for-byte identical to the
   source directory.
+
+**Real browser, build of 2026-12-26** (headless Chrome at phone window sizes, which the run of 2026-12-24 had not covered): in a window
+390 px wide the code had shrunk to 198 px, and to 57 px under the browser's bars, because the foot took what it needed and the code was
+allowed down to two device pixels a module, which on a threefold-density screen is a code about a centimetre wide. In a window as narrow
+as a phone's the code now takes the width and the foot scrolls: 340 px in both 390 px windows, 291 px at 360×560 and 255 px at 375×548,
+with the stop control in sight; on a phone held sideways 170 px instead of 57. No screen lays the code out under 160 CSS pixels. The
+three desktop windows measured on 2026-12-24 were measured again and are as they were. Only the sending screen and an unencrypted
+transfer were exercised.
 
 **Real browser, build of 2026-12-24** (Chromium-based in-app browser, camera simulated by a canvas-fed stream): the sending page opened on
 the new defaults; on the sending screen the interval, QR size and error-correction level were changed while the codes were shown, the

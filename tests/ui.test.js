@@ -9,6 +9,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 import { ReceiverSession } from '../web/assets/js/protocol/receiver.js';
 import { KDF_IDS } from '../web/assets/js/protocol/frame.js';
+import { fitStage } from '../web/assets/js/ui/views/send-stage.js';
 import { base45Decode } from '../web/assets/js/util/base45.js';
 import { bytesToHex, utf8Decode } from '../web/assets/js/util/bytes.js';
 import { StandInEvent } from './helpers/stand-ins.js';
@@ -369,6 +370,45 @@ test('the frame interval, the QR size and the error correction can be changed wh
   assert.equal(app.busy, false);
   assert.equal(app.hasWork(), false);
   assert.equal(app.settings.qrSize, 'xl', 'a change that never completed is not a setting');
+});
+
+test('on a phone the code takes the width of the window and the foot scrolls; in a desktop window the foot keeps what it needs', () => {
+  // A code of the default size has 77 modules along a side, 85 with its quiet zone. The title bar
+  // is 69 px as laid out, and the foot is as tall as a browser makes it at each window size: taller
+  // on a phone, where the settings wrap over several rows. On screen the code is rounded down to
+  // whole device pixels a module.
+  const cases = [
+    // window, density, the foot as laid out, the code, the foot it may take, device pixels a module
+    [[390, 664], 3, 517, 358, 201, 12, 'a phone under the browser\'s bars'],
+    [[390, 844], 3, 517, 358, 381, 12, 'the same phone without them'],
+    [[360, 560], 2.625, 536, 295, 160, 9, 'a small phone: the code gives up some width, and the controls stay in sight'],
+    [[375, 548], 2, 536, 283, 160, 6, 'a compact phone under the browser\'s bars, to the same rule'],
+    [[844, 390], 3, 350, 170, 120, 6, 'a phone on its side, too short for its width: the least a camera can film'],
+    [[430, 1000], 3, 430, 398, 497, 14, 'a tall phone, where the foot fits beside the code as it is'],
+    [[1366, 768], 1, 350, 313, 350, 3, 'a desktop window: the foot has what it needs, and the code what is left'],
+    [[1280, 800], 2, 350, 345, 350, 8, 'a dense desktop window, to the same rule'],
+    [[1024, 600], 1, 350, 170, 325, 2, 'a short desktop window: two device pixels a module, and the foot scrolls'],
+    [[1280, 500], 2, 350, 170, 225, 4, 'a short window on a dense screen: never under 160 CSS pixels'],
+    [[700, 1000], 1, 350, 545, 350, 6, 'a narrow desktop window is no phone: the foot still has what it needs'],
+    [[768, 1024], 2, 350, 569, 350, 13, 'nor is a tablet'],
+  ];
+  for (const [[width, height], dpr, natural, code, foot, pixels, why] of cases) {
+    const room = fitStage({ width, height, dpr, top: 69, natural, modules: 77 });
+    assert.deepEqual(room, { code, foot }, `${width}×${height} at ${dpr}: ${why}`);
+    assert.equal(Math.floor((room.code * dpr) / 85), pixels, `${width}×${height} at ${dpr}: what comes out on screen`);
+  }
+
+  // Whatever the window, a code is never laid out too small to be filmed, and the foot never loses its slice.
+  for (const dpr of [1, 1.5, 2, 2.625, 3]) {
+    for (let width = 280; width <= 1920; width += 37) {
+      for (let height = 280; height <= 1400; height += 41) {
+        const room = fitStage({ width, height, dpr, top: 69, natural: 517, modules: 77 });
+        const onScreen = (Math.floor((room.code * dpr) / 85) * 85) / dpr;
+        assert.ok(onScreen >= 160, `${width}×${height} at ${dpr}: the code is ${onScreen} px on screen`);
+        assert.ok(room.foot >= 120, `${width}×${height} at ${dpr}: the foot has ${room.foot} px`);
+      }
+    }
+  }
 });
 
 test('leaving the sending form while the transfer is being prepared throws the late transfer away', async (t) => {

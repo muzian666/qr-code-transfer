@@ -37,12 +37,13 @@ function makePart(id, labelText) {
 }
 
 /**
- * @param {{ fingerprint: string, legacy?: boolean, onVerified?: () => void, onMismatch?: () => void }} options
+ * @param {{ fingerprint: string, legacy?: boolean, optional?: boolean, onVerified?: () => void, onMismatch?: () => void }} options
  *   `fingerprint` is the hex the check code is read from; `legacy` says the
- *   sending screen is an older version that shows only four characters at each end
+ *   sending screen is an older version that shows only four characters at each end;
+ *   `optional` says the content can be shown anyway, so the words here do not claim it is held back
  * Returns { element, focus, isVerified }.
  */
-export function createVerifyForm({ fingerprint, legacy = false, onVerified, onMismatch } = {}) {
+export function createVerifyForm({ fingerprint, legacy = false, optional = false, onVerified, onMismatch } = {}) {
   const expected = fingerprintParts(fingerprint, PART_LENGTH);
   let verified = false;
 
@@ -56,7 +57,15 @@ export function createVerifyForm({ fingerprint, legacy = false, onVerified, onMi
   const element = h(
     'div',
     { class: 'verify' },
-    h('p', { class: 'field__hint' }, legacy ? t('verify.hint.legacy', { n: PART_LENGTH }) : t('verify.hint.required', { n: PART_LENGTH })),
+    h(
+      'p',
+      { class: 'field__hint' },
+      legacy
+        ? t('verify.hint.legacy', { n: PART_LENGTH })
+        : optional
+          ? t('verify.hint.optional', { n: PART_LENGTH })
+          : t('verify.hint.required', { n: PART_LENGTH }),
+    ),
     h('div', { class: 'verify__row' }, head.wrap, h('span', { class: 'verify__dots', 'aria-hidden': 'true' }, '····'), tail.wrap, confirmButton),
     status,
   );
@@ -82,7 +91,7 @@ export function createVerifyForm({ fingerprint, legacy = false, onVerified, onMi
 
   const showMismatch = () => {
     status.className = 'verify__status verify__status--bad';
-    setText(status, t('verify.mismatch'));
+    setText(status, optional ? t('verify.mismatch.optional') : t('verify.mismatch'));
     head.input.value = '';
     tail.input.value = '';
     refresh();

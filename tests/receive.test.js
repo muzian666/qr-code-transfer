@@ -37,6 +37,7 @@ import {
   scanCodes,
   sendFile,
   sendText,
+  setTextCheck,
   sha256Hex,
   squeeze,
   squeezed,
@@ -69,7 +70,7 @@ const MESSAGE = '接收地址: bc1qxy2gdyedcjh09qwe\n金额: 0.042 BTC';
 
 const chips = (card) => [...card.querySelectorAll('.chip')].map((chip) => squeezed(chip));
 
-test('a message read through the camera stays hidden until its check code is compared, then shows and copies exactly', async (t) => {
+test('with the setting on, a message read through the camera stays hidden until its check code is compared, then shows and copies exactly', async (t) => {
   const sent = await sendFrom((device) => sendText(device, MESSAGE));
 
   const device = openDevice();
@@ -77,6 +78,11 @@ test('a message read through the camera stays hidden until its check code is com
   const { app, document, environment, window } = device;
   /** Everything a person or a screenshot could read off the page. */
   const exposed = () => document.documentElement.textContent + [...document.querySelectorAll('textarea')].map((area) => area.value).join('');
+
+  // A text waits for its check code only when the operator has asked for it.
+  assert.equal(app.settings.checkTexts, false, 'and by default they have not');
+  setTextCheck(document, true);
+  assert.equal(app.settings.checkTexts, true);
 
   const stream = await startCamera(device, sent);
   // The page keeps the passphrase in its canonical form: no dashes, upper case.
@@ -184,6 +190,84 @@ function enterCheck(card, head, tail) {
   type(card.querySelector('input[aria-label="前 8 位"]'), head);
   type(card.querySelector('input[aria-label="后 8 位"]'), tail);
 }
+
+test('by default a text can be shown and copied as it arrives, the comparison is offered all the same, and the setting makes it wait', async (t) => {
+  const sent = await sendFrom((device) => sendText(device, MESSAGE));
+
+  const device = openDevice();
+  t.after(() => device.environment.dispose());
+  const { app, document, environment, window } = device;
+  assert.equal(app.settings.checkTexts, false, 'a text does not wait for its check code unless asked');
+  await startCamera(device, sent);
+  const card = await receivedItem(document);
+  stopCamera(document);
+
+  // Shown and copied at once, and said to be unchecked: nothing shows where it came from.
+  assert.deepEqual(chips(card), ['待核对']);
+  assert.ok(textIn(card.querySelector('.field__hint')).includes('尚未核对'));
+  assert.equal(card.querySelector('.fingerprint'), null, 'and its check code is not on this screen before the comparison');
+  assert.equal(textIn(document.querySelector('#main .callout--ok')), '接收完成。文本可以直接显示和复制；也可以对照发送端核对校验码。');
+  click(buttonNamed(card, '显示'));
+  assert.equal(card.querySelector('textarea').value, MESSAGE);
+  // Hidden again when the window loses focus, and copying reveals nothing.
+  blur(window);
+  assert.equal(card.querySelector('textarea'), null, 'masked when the window loses focus');
+  click(buttonNamed(card, '复制'));
+  await waitFor(() => environment.clipboard.length === 1, 'the copy');
+  assert.deepEqual(environment.clipboard, [MESSAGE]);
+  assert.equal(card.querySelector('textarea'), null, 'copying does not reveal anything');
+
+  // The setting, as the dialog shows it. The moment it is on, a text already on the page that was
+  // not compared is held back, and it is let out again when the setting is off.
+  headerButton(document, 'btn-settings');
+  const dialog = document.querySelector('#layer-root .dialog');
+  const toggle = [...dialog.querySelectorAll('[role=switch]')].at(-1);
+  assert.equal(toggle.getAttribute('aria-label'), '接收文本也要核对校验码');
+  assert.equal(toggle.getAttribute('aria-checked'), 'false', 'off, as the page opens');
+  assert.ok(squeezed(dialog).includes('文本收到即可显示和复制'), 'and the dialog says what it does');
+  click(toggle);
+  assert.equal(app.settings.checkTexts, true);
+  click(buttonNamed(dialog, '完成'));
+  assert.equal(findButton(card, '显示'), null, 'held back');
+  assert.ok(textIn(card.querySelector('.field__hint')).includes('文本保持隐藏'));
+  setTextCheck(document, false);
+  assert.equal(app.settings.checkTexts, false);
+  assert.ok(findButton(card, '显示'), 'let out again');
+
+  // The comparison is offered all the same, and is made against the other screen. A text that
+  // can be shown anyway is not said to be held back, and a mismatch takes nothing from it.
+  click(buttonNamed(card, '核对校验码'));
+  assert.ok(textIn(card.querySelector('.verify .field__hint')).includes('确认这就是它显示的那次传输'));
+  for (const part of Object.values(checkParts(sent.fingerprint))) {
+    assert.equal(textIn(card).toUpperCase().includes(part), false, 'the check code is read off the sending screen, not this one');
+  }
+  enterCheck(card, '00000000', '00000000');
+  click(buttonNamed(card, '确认'));
+  assert.ok(squeezed(card.querySelector('.verify__status')).includes('校验不一致：这不是发送端屏幕上显示那个校验码的传输'));
+  assert.ok(findButton(card, '显示'), 'nothing is taken away');
+  enterCheck(card, ...Object.values(checkParts(sent.fingerprint)));
+  click(buttonNamed(card, '确认'));
+  assert.deepEqual(chips(card), ['已核对']);
+  assert.equal(findButton(card, '核对校验码'), null, 'the comparison is offered once');
+  assert.ok(card.querySelector('.fingerprint'), 'and the check code is on show once it is compared');
+  assert.ok(toasts(document).includes('校验一致：与发送端显示的校验码相符。'));
+
+  // With the setting on, a text that arrives waits for its check code as a file does.
+  setTextCheck(document, true);
+  const other = await sendFrom((device) => sendText(device, '另一段文本，在打开设置之后到达。'));
+  confirmPassphrase(document, other.passphrase);
+  await scanCodes(device, other.frames);
+  const waiting = await waitFor(() => receivedItems(document).find((item) => item !== card), 'the second text to arrive');
+  stopCamera(document);
+  assert.deepEqual(chips(waiting), ['待核对']);
+  assert.equal(findButton(waiting, '显示'), null, 'it waits');
+  assert.equal(findButton(waiting, '复制'), null);
+  assert.ok(textIn(waiting.querySelector('.field__hint')).includes('文本保持隐藏'));
+  assert.equal(textIn(document.querySelector('#main .callout--ok')), '接收完成。请对照发送端核对校验码，通过后才能显示和复制。');
+  verifyWith(waiting, other.fingerprint);
+  click(buttonNamed(waiting, '显示'));
+  assert.equal(waiting.querySelector('textarea').value, '另一段文本，在打开设置之后到达。');
+});
 
 test('the passphrase goes in without its dashes, in lower case, with spaces instead', async (t) => {
   const sent = await sendFrom((device) => sendText(device, MESSAGE));
@@ -294,7 +378,7 @@ test('frames forged under a transfer\'s salt get the passphrase blamed once, and
   assert.ok(squeezed(card.querySelector('.item__title')).includes('文本消息'));
 });
 
-test('a transfer that was not encrypted arrives with no passphrase at all, waits for the check, and is marked as such', async (t) => {
+test('a transfer that was not encrypted arrives with no passphrase at all, is marked and warned about, and waits for the check only when asked', async (t) => {
   const sent = await sendFrom((device) => sendText(device, MESSAGE, { encrypted: false }));
   assert.equal(sent.passphrase, null);
 
@@ -311,17 +395,28 @@ test('a transfer that was not encrypted arrives with no passphrase at all, waits
   assert.equal(textIn(card.querySelector('.item__title')), '文本消息');
   assert.deepEqual(chips(card), ['未加密', '待核对']);
   assert.ok(notices(document).some((notice) => notice.includes('这次传输没有加密')), 'said out loud');
-  assert.ok(squeezed(document.querySelector('#main .callout--warn')).includes('核对校验码'));
-  assert.equal(findButton(card, '显示'), null, 'and until the check, there is nothing to show');
-  assert.equal(findButton(card, '复制'), null);
+  assert.ok(squeezed(document.querySelector('#main .callout--warn')).includes('建议先对照发送端核对校验码'));
+  // A text is shown at once, as the setting stands by default, with the comparison offered.
+  assert.ok(findButton(card, '显示'));
+  click(buttonNamed(card, '显示'));
+  assert.equal(card.querySelector('textarea').value, MESSAGE);
 
   // The check code still checks it against the sending screen, and is then shown as done.
   click(buttonNamed(card, '核对校验码'));
   verifyWith(card, sent.fingerprint);
   assert.deepEqual(chips(card), ['未加密', '已核对']);
   assert.equal(app.staging.list()[0].verified, true);
-  click(buttonNamed(card, '显示'));
-  assert.equal(card.querySelector('textarea').value, MESSAGE);
+
+  // With the setting on, the same kind of transfer waits for the check as a file does.
+  setTextCheck(document, true);
+  const again = await sendFrom((device) => sendText(device, '又一段不加密的文本。', { encrypted: false }));
+  await scanCodes(device, again.frames);
+  const waiting = await waitFor(() => receivedItems(document).find((item) => item !== card), 'the second text to arrive');
+  stopCamera(document);
+  assert.deepEqual(chips(waiting), ['未加密', '待核对']);
+  assert.equal(findButton(waiting, '显示'), null, 'nothing to show before the check');
+  assert.equal(findButton(waiting, '复制'), null);
+  assert.ok(squeezed(document.querySelector('#main .callout--warn')).includes('通过后才能显示或复制'));
 
   // The staging area lists it with the same mark.
   headerButton(document, 'btn-staging');
@@ -340,7 +435,7 @@ test('what was encrypted is not marked, and a passphrase already typed does not 
   await receivedItem(document);
   assert.equal(app.staging.list()[0].encrypted, true);
   assert.deepEqual(chips(document.querySelector('#main .item')), ['待核对'], 'nothing about it being in the clear');
-  assert.equal(textIn(document.querySelector('#main .callout--ok')), '接收完成。请对照发送端核对校验码，通过后才能显示和复制。');
+  assert.equal(textIn(document.querySelector('#main .callout--ok')), '接收完成。文本可以直接显示和复制；也可以对照发送端核对校验码。');
 
   // The passphrase is still in use. A transfer that needs none is not asked about it.
   stopCamera(document);
@@ -367,6 +462,9 @@ test('a forged transfer with the same content but another name or type does not 
   const device = openDevice();
   t.after(() => device.environment.dispose());
   const { app, document } = device;
+  // With the setting on, the forged text waits for the check as a file does. Whether a text may be
+  // shown without one is the operator's choice; here it is not.
+  app.settings.checkTexts = true;
   await startCamera(device, { passphrase: sent.passphrase, frames: forged.frames.map((text) => ({ canvas: codeCanvas(text) })) });
   const card = await receivedItem(document);
   stopCamera(document);
@@ -1017,6 +1115,12 @@ test('settings change this page while it is open', (t) => {
   assert.equal(app.settings.sound, false);
   click(mask);
   assert.equal(app.settings.maskOnBlur, false);
+  // A text waits for its check code only while this is on, and it is off as the page opens.
+  const textCheck = [...dialog.querySelectorAll('[role=switch]')].at(-1);
+  assert.equal(textCheck.getAttribute('aria-label'), '接收文本也要核对校验码');
+  assert.equal(textCheck.getAttribute('aria-checked'), 'false');
+  click(textCheck);
+  assert.equal(app.settings.checkTexts, true);
 
   const [wipe, size, ecc, protection, interval] = dialog.querySelectorAll('select');
   assert.deepEqual(

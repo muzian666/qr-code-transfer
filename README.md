@@ -29,7 +29,8 @@ Here the flashes are QR codes on a screen, and what they cross is not a valley b
    By default the codes carry the content in the clear: there is no passphrase, nothing to type, and anyone who can photograph the codes can read them.
    Choose "Passphrase" and the passphrase is stretched into a key with Argon2id, every frame is authenticated-encrypted with AES-256-GCM,
    and without the passphrase someone who photographs the QR codes can still read nothing.
-   Either way, nothing received can be downloaded, shown or copied until a person has compared its check code with the sending screen.
+   Either way, a file cannot be downloaded until a person has compared its check code with the sending screen; a text can be shown and copied
+   as it arrives, and waits for the same comparison when the setting "Check code required for texts too" is on.
 
 ## How to open the page
 
@@ -170,8 +171,8 @@ Matching versions on both ends is the least trouble.
 
 - **Files** arrive in a "pending verification" state, encrypted or not. Press "Compare check code" and type the first and last 8 characters as shown on the sender's screen;
   once they match, "Download file" appears. Both ends can expand the full code for a stricter comparison.
-- **Text** waits for the same comparison. "Show" and "Copy" appear only once the check code has been typed and found to match; the page
-  never puts the text on screen before that, whatever protected the transfer.
+- **Text** can be shown and copied as it arrives. It is still marked "to verify", "Compare check code" is offered all the same, and the
+  page never puts its own check code on screen before the comparison. With the setting "Check code required for texts too" on, a text waits like a file.
 
 ### Staging area and relaying
 
@@ -258,7 +259,7 @@ make all checksums     # three static binaries (this machine, linux/amd64, linux
 npm run verify:vendor  # verify every third-party file
 ```
 
-The Node suite totals 180 cases covering the protocol in both kinds of transfer, QR encoding and decoding, the capacity table, the passphrase policy, the check code,
+The Node suite totals 184 cases covering the protocol in both kinds of transfer, QR encoding and decoding, the capacity table, the passphrase policy, the check code,
 receive sessions, image decoding, and UI flows; the Go tests cover the static server's behaviour and response headers, plus "the binary's contents are byte-for-byte identical to the source directory".
 The protocol also ships a set of **interoperability test vectors**: key derivation for both passphrase forms was cross-checked against Go's `x/crypto/argon2`,
 and a whole frame of each kind, encrypted and unencrypted, of protocol versions 1 and 2, can be rebuilt from the specification alone.
@@ -301,7 +302,8 @@ in [`web/vendor/MANIFEST.json`](web/vendor/MANIFEST.json).
   from Medium to Large re-planned a 14-frame text into 4 frames and started again at frame 1; H to L gave 2 frames. The check code stayed the same
   through all of it.
 - **The code fits the window**: sized from the title bar and the foot as measured, it was 340 px (4 px per module) in a 1280×800 window, 255 px
-  (3 px per module) in 1366×768, and never under 2 px per module in a 1024×600 window, where the foot scrolls instead.
+  (3 px per module) in 1366×768, and never under 2 px per module in a 1024×600 window, where the foot scrolls instead. In a window as narrow as a
+  phone's the code takes the width and the foot scrolls: 340 px in a 390 px window. The code is never laid out under 160 CSS pixels.
 - **Check code before anything else**: a 14-frame unencrypted text arrived on a second page in 5 seconds. Its card offered nothing but the
   comparison; a wrong first half was refused; the code as shown on the sender, typed in lower case, passed; "Show" then gave exactly the 600
   characters sent. Deleting the item from the staging area took its card, and the text displayed on it, off the page.

@@ -13,7 +13,7 @@ import {
   nonceForIndex,
   plainNonceForIndex,
 } from '../web/assets/js/protocol/frame.js';
-import { buildIv, deriveIvPrefix, deriveNonceMask, seal } from '../web/assets/js/protocol/cipher.js';
+import { buildIv, deriveIvPrefix, deriveNonceMask, seal, sha256 } from '../web/assets/js/protocol/cipher.js';
 import { deriveKeyBytes, importAesKey, passwordBytes } from '../web/assets/js/protocol/kdf.js';
 import { KIND, encodeData, encodeManifest, encodeName, manifestPlaintextLength } from '../web/assets/js/protocol/message.js';
 import { ReceiverSession, LIMITS, TRANSFER_STATE, MAX_PLAINTEXT_BYTES } from '../web/assets/js/protocol/receiver.js';
@@ -1308,6 +1308,121 @@ test('an authenticated frame fixes the kind of its transfer', async () => {
   assert.deepEqual(openLog.of('error'), []);
   plain.dispose();
   open.dispose();
+  session.dispose();
+});
+
+test('a forged unencrypted frame shown before an encrypted transfer\'s first frame does not make it fail', async () => {
+  // Whoever photographed the codes knows their salt, and from watching a cycle how many there
+  // are, but not which of them is the manifest nor anything inside them. Shown ahead of the
+  // transfer's own first frame, a frame in the clear is read for the moment, and nothing it
+  // stored is held against the frames that are real.
+  const frameBytes = frameCapacity(20, 'M').frameBytes;
+  const room = frameCapacity(20, 'M', { encrypted: false }).plaintextBytes;
+  const forge = (salt, plain, index) =>
+    base45Encode(buildFrame(buildHeader(salt, plainNonceForIndex(index), KDF_IDS.NONE), plain, frameBytes));
+
+  /** The forged frame first, then every real frame once: only the real transfer arrives. */
+  const receive = async (session, bytes, forged) => {
+    const receiver = new ReceiverSession();
+    receiver.setPassphrase(PASSPHRASE);
+    const log = listen(receiver);
+    assert.equal(await receiver.ingestText(forged), null);
+    const [taken] = receiver.snapshot();
+    assert.equal(taken.authenticated, false);
+    assert.ok(taken.hasManifest || taken.receivedDataFrames > 0, 'the forged frame was read, for the moment');
+    const items = await feedAll(receiver, session);
+    assert.equal(items.length, 1, 'the real frames arrive as if it had never been shown');
+    assert.deepEqual(items[0].bytes, bytes);
+    assert.equal(items[0].encrypted, true);
+    assert.deepEqual(log.of('error'), [], 'and nothing of it is held against them');
+    assert.deepEqual(log.of('passphrase-rejected'), []);
+    // Over and done with: a plain frame of its salt is paid no attention.
+    assert.equal(await receiver.ingestText(forged), null);
+    assert.equal(receiver.snapshot()[0].state, TRANSFER_STATE.COMPLETE);
+    receiver.dispose();
+  };
+
+  // A transfer of one frame, met by a forged frame that claims the transfer has two.
+  const shortBytes = utf8Encode(WALLET_TEXT);
+  const short = await SenderSession.create({ kind: KIND.TEXT, bytes: shortBytes, passphrase: PASSPHRASE, version: 20, ecc: 'M' });
+  assert.equal(short.count, 1);
+  const shortSalt = base45Decode(await short.frameText(0)).subarray(5, 21);
+  await receive(short, shortBytes, forge(shortSalt, encodeData({ index: 1, count: 2, chunk: randomBytes(100), plaintextLength: room }), 1));
+  short.dispose();
+
+  // A transfer of several frames, met by a forged manifest that claims the right count: the
+  // real manifest, shown right after, must not be taken for one that is already there.
+  const longBytes = randomBytes(1500);
+  const long = await SenderSession.create({ kind: KIND.TEXT, bytes: longBytes, passphrase: PASSPHRASE, version: 20, ecc: 'M' });
+  assert.ok(long.count > 1);
+  const longSalt = base45Decode(await long.frameText(0)).subarray(5, 21);
+  const standIn = encodeManifest({
+    count: long.count,
+    kind: KIND.TEXT,
+    nameBytes: new Uint8Array(0),
+    size: 300,
+    hash: randomBytes(32),
+    lead: randomBytes(100),
+    plaintextLength: room,
+  });
+  await receive(long, longBytes, forge(longSalt, standIn, 0));
+  long.dispose();
+});
+
+test('a forged clear transfer that is already over does not keep the real frames out', async () => {
+  // One forged frame in the clear is a transfer all by itself. Arrived or failed, it used to be
+  // over for its salt for the rest of the session, and every real frame of that salt was ignored.
+  const bytes = utf8Encode(WALLET_TEXT);
+  const session = await SenderSession.create({ kind: KIND.TEXT, bytes, passphrase: PASSPHRASE, version: 20, ecc: 'M' });
+  assert.equal(session.count, 1, 'the real transfer is one frame, as a forged one can be');
+  const frameBytes = frameCapacity(20, 'M').frameBytes;
+  const room = frameCapacity(20, 'M', { encrypted: false }).plaintextBytes;
+  const salt = base45Decode(await session.frameText(0)).subarray(5, 21);
+  const standIn = 'forged stand-in content, by whoever photographed the codes';
+  const forge = (hash) =>
+    base45Encode(
+      buildFrame(
+        buildHeader(salt, plainNonceForIndex(0), KDF_IDS.NONE),
+        encodeManifest({
+          count: 1,
+          kind: KIND.TEXT,
+          nameBytes: new Uint8Array(0),
+          size: utf8Encode(standIn).length,
+          hash,
+          lead: utf8Encode(standIn),
+          plaintextLength: room,
+        }),
+        frameBytes,
+      ),
+    );
+  const arrived = forge(await sha256(utf8Encode(standIn)));
+  const failed = forge(randomBytes(32)); // its content does not match the hash it claims
+
+  const receive = async (forged, outcome, failures) => {
+    const receiver = new ReceiverSession();
+    receiver.setPassphrase(PASSPHRASE);
+    const log = listen(receiver);
+    const clear = await receiver.ingestText(forged);
+    assert.equal(receiver.snapshot()[0].state, outcome);
+    assert.deepEqual(log.of('error').map((e) => e.payload.code), failures, 'the forgery is received as what it claims to be, or fails');
+    const deliveries = outcome === TRANSFER_STATE.COMPLETE ? 1 : 0;
+    assert.equal(log.of('complete').length, deliveries);
+    if (clear) {
+      assert.equal(clear.encrypted, false);
+      assert.equal(utf8Decode(clear.bytes), standIn);
+    }
+    // The real frame of the same salt takes the transfer over.
+    const [real] = await feedAll(receiver, session);
+    assert.deepEqual(real.bytes, bytes, 'and the real transfer arrives all the same');
+    assert.equal(real.encrypted, true);
+    assert.equal(receiver.snapshot()[0].state, TRANSFER_STATE.COMPLETE);
+    assert.equal(receiver.snapshot()[0].error, null);
+    assert.equal(await receiver.ingestText(forged), null, 'the forged frame is paid no more attention');
+    assert.equal(log.of('complete').length, deliveries + 1, 'each transfer is delivered once');
+    receiver.dispose();
+  };
+  await receive(arrived, TRANSFER_STATE.COMPLETE, []);
+  await receive(failed, TRANSFER_STATE.FAILED, ['hash-mismatch']);
   session.dispose();
 });
 

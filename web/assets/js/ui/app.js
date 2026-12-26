@@ -32,7 +32,7 @@ const VIEWS = {
 };
 
 /**
- * @type {{ autoWipeMinutes: number, maskOnBlur: boolean, sound: boolean, qrSize: string, ecc: string, intervalMs: number, protection: string }}
+ * @type {{ autoWipeMinutes: number, maskOnBlur: boolean, sound: boolean, qrSize: string, ecc: string, intervalMs: number, protection: string, checkTexts: boolean }}
  */
 export const DEFAULT_SETTINGS = Object.freeze({
   autoWipeMinutes: 15,
@@ -43,6 +43,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
   intervalMs: DEFAULT_INTERVAL_MS,
   // No passphrase and nothing encrypted, until the operator chooses otherwise.
   protection: DEFAULT_PROTECTION,
+  // A file always waits for its check code; a text waits too only when this is on.
+  checkTexts: false,
 });
 
 const ACTIVITY_EVENTS = ['pointerdown', 'keydown', 'touchstart', 'wheel'];

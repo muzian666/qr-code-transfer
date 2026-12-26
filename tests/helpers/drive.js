@@ -428,3 +428,16 @@ export function stopCamera(document) {
 export function headerButton(document, id) {
   return click(document.getElementById(id));
 }
+
+/**
+ * Turns, through the settings dialog, the setting that makes a text wait for
+ * its check code as a file does. Returns the switch as the dialog shows it.
+ */
+export function setTextCheck(document, on) {
+  headerButton(document, 'btn-settings');
+  const dialog = document.querySelector('#layer-root .dialog');
+  const toggle = [...dialog.querySelectorAll('[role=switch]')].at(-1);
+  if ((toggle.getAttribute('aria-checked') === 'true') !== on) click(toggle);
+  click(buttonNamed(dialog, '完成'));
+  return toggle;
+}

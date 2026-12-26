@@ -1,7 +1,9 @@
 /**
  * Receive: scan QR codes with the camera (or from images), open the frames with
  * the passphrase when they are encrypted, and hand the result to the staging
- * area after the user has compared the checksum with the sending screen.
+ * area after the user has compared the check code with the sending screen: a
+ * file always, and a text when the setting asks for it. Otherwise a text can
+ * be shown as soon as it arrives, and the comparison is offered all the same.
  *
  * A transfer without a passphrase needs none here: its frames are read as they
  * are. What arrives that way is marked as unencrypted, on this page and on the
@@ -215,20 +217,28 @@ export function createReceiveView(app) {
     cards.set(entry.id, card);
     results.prepend(card.element);
     // What arrived without a passphrase could have been put there by anyone who
-    // could show a code to the camera. The checksum is the only thing that ties
-    // it to the sending screen, so it is asked for here.
+    // could show a code to the camera. The check code is the only thing that ties
+    // it to the sending screen, so it is asked for; a text that can be shown at
+    // once is asked for all the same.
+    const isFile = entry.kind === KIND.FILE;
+    const shown = isFile || app.settings.checkTexts ? '' : '.open';
     setStatus(
       entry.encrypted ? 'ok' : 'warn',
       !entry.encrypted
-        ? entry.kind === KIND.FILE
+        ? isFile
           ? t('receive.done.plain.file')
-          : t('receive.done.plain.text')
-        : entry.kind === KIND.FILE
+          : t(`receive.done.plain.text${shown}`)
+        : isFile
           ? t('receive.done.encrypted.file')
-          : t('receive.done.encrypted.text'),
+          : t(`receive.done.encrypted.text${shown}`),
     );
     if (app.settings.sound) playTone('success');
     renderProgress();
+  }
+
+  /** Whether a text waits for its check code is a setting: the cards already on the page catch up with it. */
+  function onSettingsClosed() {
+    for (const card of cards.values()) card.refresh();
   }
 
   /** A card goes as soon as its item is deleted or cleared elsewhere: what it held has been zeroed by then. */
@@ -451,6 +461,7 @@ export function createReceiveView(app) {
 
   return {
     element,
+    onSettingsClosed,
     unmount() {
       disposed = true;
       // A read in progress finishes its current picture and stops there.

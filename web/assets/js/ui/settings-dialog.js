@@ -64,6 +64,17 @@ export function openSettings(app, onClose) {
             }),
           ),
           setting(
+            t('settings.checkTexts.title'),
+            t('settings.checkTexts.desc'),
+            createSwitch({
+              label: t('settings.checkTexts.title'),
+              checked: settings.checkTexts,
+              onChange: (next) => {
+                settings.checkTexts = next;
+              },
+            }),
+          ),
+          setting(
             t('settings.size.title'),
             t('settings.size.desc'),
             optionSelect(SIZE_OPTIONS, settings.qrSize, (value) => {

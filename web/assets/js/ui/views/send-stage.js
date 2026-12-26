@@ -27,6 +27,47 @@ import { ECC_OPTIONS, INTERVAL_OPTIONS, SIZE_OPTIONS, optionSelect } from '../op
 const MASK = '••••••••••••';
 /** What is taken for granted around the code when the browser reports no layout (the test stand-ins). */
 const CHROME_HEIGHT = 372;
+/** Below this many CSS pixels a code is too small to be filmed, whatever the density of the screen. */
+const CODE_LEAST = 160;
+/** What the foot of a narrow window keeps for itself: the check code, and the controls come up under it; the rest scrolls. */
+const FOOT_ROOM = 160;
+/** Below this the foot is not squeezed, though the window be too short to show all of it. */
+const FOOT_LEAST = 120;
+/** A foot shorter than this cannot show the controls where they are: they come up under the check code. */
+const FOOT_SHORT = 220;
+/** A window narrower than this many CSS pixels is a phone held upright, or as narrow as one. */
+const PHONE_SIDE = 600;
+
+/**
+ * How the window is shared out between the code and the foot.
+ *
+ * Measured rather than guessed: the title bar and the foot take what they
+ * need, and the code takes the rest. The code never goes below two device
+ * pixels per module, the least a camera can film, nor below 160 CSS pixels; on
+ * a short window the foot gives way instead and scrolls.
+ *
+ * Not in a window as narrow as a phone's. With the settings wrapped over
+ * several rows its foot is taller than half its screen, and what that leaves
+ * over is a code of a centimetre, which no camera reads. There the code takes
+ * the width of the window, and the foot keeps room for the check code and the
+ * controls, and scrolls for the rest.
+ *
+ * @param {{ width: number, height: number, dpr: number, top: number, natural: number, modules: number }} measured
+ *   the window in CSS pixels and its density, the title bar and the foot as laid out, and the modules along a side of the code
+ * @returns {{ code: number, foot: number }} the CSS size of the code, and the height the foot may take
+ */
+export function fitStage({ width, height, dpr, top, natural, modules }) {
+  const available = height - top - 36;
+  const widest = Math.min(width - 32, 760);
+  // The code is drawn in whole device pixels a module, so the least is too, or rounding would take it below.
+  const side = modules + 8;
+  const least = (Math.max(2, Math.ceil((CODE_LEAST * dpr) / side)) * side) / dpr;
+  const narrow = width < PHONE_SIDE;
+  const code = narrow
+    ? Math.max(least, Math.min(widest, available - FOOT_ROOM))
+    : Math.max(least, Math.min(widest, available - natural, 760));
+  return { code, foot: Math.max(FOOT_LEAST, available - code) };
+}
 
 /** @param {import('../app.js').App} app */
 export function createSendStageView(app, params) {
@@ -147,24 +188,25 @@ export function createSendStageView(app, params) {
   }
 
   /**
-   * How the window is shared out, measured rather than guessed: the title bar
-   * and the foot take what they need, and the code takes the rest. The code
-   * never goes below two device pixels per module, the least a camera can film;
-   * on a short window the foot gives way instead and scrolls.
+   * How the window is shared out (see fitStage), from what is on screen. The
+   * foot tells its natural height even while a smaller one is set on it.
    * @returns {{ code: number, foot: number | null }} the CSS size of the code, and the height the foot may take
    */
   function layout() {
     const top = element.firstElementChild?.offsetHeight;
     if (!Number.isFinite(top)) {
       // No layout to measure (the test stand-ins): go by what a window usually leaves.
-      return { code: Math.max(160, Math.min(window.innerWidth - 32, window.innerHeight - CHROME_HEIGHT, 760)), foot: null };
+      return { code: Math.max(CODE_LEAST, Math.min(window.innerWidth - 32, window.innerHeight - CHROME_HEIGHT, 760)), foot: null };
     }
     const dpr = Math.max(1, Math.min(3, window.devicePixelRatio || 1));
-    const available = window.innerHeight - top - 36;
-    const least = Math.ceil((2 * (session.capacity.modules + 8)) / dpr);
-    const natural = element.lastElementChild.scrollHeight;
-    const code = Math.max(least, Math.min(window.innerWidth - 32, available - natural, 760));
-    return { code, foot: Math.max(120, available - code) };
+    return fitStage({
+      width: window.innerWidth,
+      height: window.innerHeight,
+      dpr,
+      top,
+      natural: element.lastElementChild.scrollHeight,
+      modules: session.capacity.modules,
+    });
   }
 
   function qrSize() {
@@ -174,7 +216,11 @@ export function createSendStageView(app, params) {
   /** Draws a frame at the size the window allows, and tells the foot how much is left for it. */
   function draw(canvas, aMatrix) {
     const room = layout();
-    if (room.foot !== null) element.lastElementChild.style.maxHeight = `${room.foot}px`;
+    const foot = element.lastElementChild;
+    if (room.foot !== null) {
+      foot.style.maxHeight = `${room.foot}px`;
+      foot.classList.toggle('stage__foot--short', room.foot < FOOT_SHORT);
+    }
     drawMatrix(canvas, aMatrix, room.code);
   }
 

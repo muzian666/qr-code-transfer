@@ -671,6 +671,10 @@ export const STRINGS = Object.freeze({
     en: 'Received. Compare the check code with the sending screen; once it matches, the text can be shown and copied.',
     zh: '接收完成。请对照发送端核对校验码，通过后才能显示和复制。',
   },
+  'receive.done.encrypted.text.open': {
+    en: 'Received. The text can be shown and copied at once; its check code can be compared with the sending screen all the same.',
+    zh: '接收完成。文本可以直接显示和复制；也可以对照发送端核对校验码。',
+  },
   'receive.done.plain.file': {
     en: 'Received, but this transfer was not encrypted: anyone who photographed the codes can read it. Compare the check code with the sending screen before downloading.',
     zh: '接收完成，但这次传输没有加密：拍到二维码的人都能读到它。请对照发送端核对校验码，通过后再下载。',
@@ -678,6 +682,10 @@ export const STRINGS = Object.freeze({
   'receive.done.plain.text': {
     en: 'Received, but this transfer was not encrypted: anyone could have shown these codes. Compare the check code with the sending screen before the text is shown or copied.',
     zh: '接收完成，但这次传输没有加密：内容可能是任何人出示的。请对照发送端核对校验码，通过后才能显示或复制。',
+  },
+  'receive.done.plain.text.open': {
+    en: 'Received, but this transfer was not encrypted: anyone could have shown these codes. The text can be shown and copied at once; comparing the check code with the sending screen first is advised.',
+    zh: '接收完成，但这次传输没有加密：内容可能是任何人出示的。文本可以直接显示或复制；建议先对照发送端核对校验码。',
   },
   'receive.left.pending': {
     en: '{n} transfer(s) that had not arrived were given up: leaving this page forgets them.',
@@ -945,6 +953,14 @@ export const STRINGS = Object.freeze({
     en: 'A short tone plays when something is received or a comparison fails.',
     zh: '接收完成或校验不一致时播放简短提示音。',
   },
+  'settings.checkTexts.title': {
+    en: 'Check code required for texts too',
+    zh: '接收文本也要核对校验码',
+  },
+  'settings.checkTexts.desc': {
+    en: 'On: a text, like a file, is shown and copied only once its check code is compared with the sending screen. Off: a text can be shown and copied as soon as it arrives, and the comparison is offered all the same. A file always waits for the check.',
+    zh: '开启：文本和文件一样，对照发送端核对校验码之后才能显示和复制。关闭：文本收到即可显示和复制，仍可随时手动核对。文件始终需要核对。',
+  },
   'settings.size.title': {
     en: 'Default QR size',
     zh: '默认二维码尺寸',
@@ -984,6 +1000,10 @@ export const STRINGS = Object.freeze({
     en: 'Find the check code on the sending screen and type its first {n} and last {n} characters. Nothing is shown or downloaded until they match.',
     zh: '在发送端屏幕上找到「校验码」，输入它的前 {n} 位和后 {n} 位。核对通过后才能显示或下载。',
   },
+  'verify.hint.optional': {
+    en: 'Find the check code on the sending screen and type its first {n} and last {n} characters, to be sure this is the transfer it shows.',
+    zh: '在发送端屏幕上找到「校验码」，输入它的前 {n} 位和后 {n} 位，确认这就是它显示的那次传输。',
+  },
   'verify.hint.legacy': {
     en: 'This transfer comes from an older version of Heliograph, whose screen shows only 4 characters at each end. Open its full SHA-256 and type the first {n} and last {n} characters.',
     zh: '这次传输来自旧版本的日光传信，发送端只显示前后各 4 位。请打开发送端的「完整 SHA-256」，输入前 {n} 位和后 {n} 位。',
@@ -1003,6 +1023,10 @@ export const STRINGS = Object.freeze({
   'verify.mismatch': {
     en: 'They do not match. Compare the check code on the sending screen and type it again; nothing can be shown or downloaded until they do.',
     zh: '校验不一致。请回到发送端核对校验码后重新输入；核对通过之前不会显示或提供下载。',
+  },
+  'verify.mismatch.optional': {
+    en: 'They do not match: this is not the transfer whose check code the sending screen shows. Compare the code there and type it again.',
+    zh: '校验不一致：这不是发送端屏幕上显示那个校验码的传输。请回到发送端核对后重新输入。',
   },
 
   // --- item card ------------------------------------------------------------------------
@@ -1042,6 +1066,10 @@ export const STRINGS = Object.freeze({
   'item.text.locked': {
     en: 'The text stays hidden until the check code is compared with the sending screen.',
     zh: '核对校验码之前，文本保持隐藏。',
+  },
+  'item.text.unchecked': {
+    en: 'Not checked yet. Compare the check code with the sending screen when you can.',
+    zh: '尚未核对。方便时请对照发送端核对校验码。',
   },
   'item.delete': {
     en: 'Delete',

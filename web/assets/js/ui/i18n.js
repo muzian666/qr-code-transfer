@@ -15,11 +15,11 @@ export const STRINGS = Object.freeze({
 
   'doc.title': {
     en: 'Heliograph · Air-gapped QR transfer',
-    zh: '日光传信 · 隔网二维码传输',
+    zh: '隔空传码 · 用二维码跨过网络隔离',
   },
   'brand.name': {
     en: 'Heliograph',
-    zh: '日光传信',
+    zh: '隔空传码',
   },
   'brand.tag': {
     en: 'AIR-GAPPED',
@@ -31,7 +31,7 @@ export const STRINGS = Object.freeze({
   },
   'brand.homeAria': {
     en: 'Heliograph, back to the start',
-    zh: '日光传信，返回首页',
+    zh: '隔空传码，返回首页',
   },
   'top.actions': {
     en: 'Global actions',
@@ -713,11 +713,11 @@ export const STRINGS = Object.freeze({
   },
   'notice.unsupportedVersion': {
     en: 'These codes come from a newer version of Heliograph; update the program on this machine.',
-    zh: '扫到的二维码来自更新版本的日光传信，请升级本机的程序。',
+    zh: '扫到的二维码来自更新版本的隔空传码，请升级本机的程序。',
   },
   'notice.unsupportedKdf': {
     en: 'These codes come from a newer version of Heliograph, or use a protection this machine does not support; update the program.',
-    zh: '扫到的二维码来自更新版本的日光传信，或用了本机不支持的保护方式。请升级本机的程序。',
+    zh: '扫到的二维码来自更新版本的隔空传码，或用了本机不支持的保护方式。请升级本机的程序。',
   },
   'notice.busy': {
     en: 'Too many transfers are being received at once; new codes are being ignored.',
@@ -1006,7 +1006,7 @@ export const STRINGS = Object.freeze({
   },
   'verify.hint.legacy': {
     en: 'This transfer comes from an older version of Heliograph, whose screen shows only 4 characters at each end. Open its full SHA-256 and type the first {n} and last {n} characters.',
-    zh: '这次传输来自旧版本的日光传信，发送端只显示前后各 4 位。请打开发送端的「完整 SHA-256」，输入前 {n} 位和后 {n} 位。',
+    zh: '这次传输来自旧版本的隔空传码，发送端只显示前后各 4 位。请打开发送端的「完整 SHA-256」，输入前 {n} 位和后 {n} 位。',
   },
   'verify.first': {
     en: 'First {n}',

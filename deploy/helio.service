@@ -1,4 +1,4 @@
-# Heliograph (日光传信) — air-gapped local web application
+# Heliograph (隔空传码) — air-gapped local web application
 #
 # Install:
 #   sudo install -D -o root -g root -m 0755 helio-linux-amd64 /opt/helio/helio

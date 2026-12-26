@@ -1,4 +1,4 @@
-# Heliograph · 日光传信
+# Heliograph · 隔空传码
 
 <p align="right">
   <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a>

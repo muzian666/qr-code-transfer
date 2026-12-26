@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="referrer" content="no-referrer">
   <meta name="color-scheme" content="light dark">
-  <title>Heliograph · Air-gapped QR transfer (日光传信)</title>
+  <title>Heliograph · Air-gapped QR transfer (隔空传码)</title>
   <meta name="description" content="Air-gapped text and file transfer over QR codes, unencrypted by default or protected with a one-time passphrase. Everything lives in memory and is destroyed on refresh. 用二维码在隔离网络与外界之间传递文本和文件：默认不加密，也可以用一次性口令加密；数据只存在于内存，刷新即销毁。">
   <!-- Defence in depth when the page is hosted without the bundled server. -->
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src blob:; connect-src 'none'; font-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
@@ -17,7 +17,7 @@
 <body>
   <header class="topbar" id="topbar">
     <!-- A button, not a link: reloading the page destroys everything in it. -->
-    <button class="brand" id="btn-home" type="button" title="返回首页（不会刷新页面）" aria-label="日光传信，返回首页">
+    <button class="brand" id="btn-home" type="button" title="返回首页（不会刷新页面）" aria-label="隔空传码，返回首页">
       <svg class="brand__mark" viewBox="0 0 64 64" aria-hidden="true" focusable="false">
         <defs>
           <linearGradient id="helio-mark-bg" x1="0" y1="0" x2="1" y2="1">
@@ -69,7 +69,7 @@
         <circle cx="32" cy="32" r="1.9" fill="#ffffff"/>
       </svg>
       <span class="brand__text">
-        <span class="brand__name" id="brand-name">日光传信</span>
+        <span class="brand__name" id="brand-name">隔空传码</span>
         <span class="brand__tag" id="brand-tag">HELIOGRAPH</span>
       </span>
     </button>

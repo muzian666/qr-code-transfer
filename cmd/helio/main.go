@@ -1,4 +1,4 @@
-// Command helio serves the Heliograph (日光传信) web application on the local
+// Command helio serves the Heliograph (隔空传码) web application on the local
 // machine. It is the only piece that has to be installed on an offline
 // computer: one static binary with the whole application embedded.
 //
@@ -66,7 +66,7 @@ func run(addr string, open bool) error {
 	if !isLoopback(listener.Addr()) {
 		fmt.Fprintf(os.Stderr, "warning: listening on %s — other devices on the LAN can also open this page.\n", listener.Addr())
 	}
-	fmt.Fprintf(os.Stderr, "Heliograph (日光传信) %s is running: %s\nPress Ctrl+C to stop.\n", version, pageURL)
+	fmt.Fprintf(os.Stderr, "Heliograph (隔空传码) %s is running: %s\nPress Ctrl+C to stop.\n", version, pageURL)
 
 	srv := &http.Server{
 		Handler:           handler,

@@ -3,7 +3,7 @@
  * arrival never resets a checksum the user is half-way through typing.
  */
 
-import { armedButton, clear, h, icon, setText } from './dom.js';
+import { armedButton, assetIcon, clear, h, setText } from './dom.js';
 import { formatBytes } from './format.js';
 import { t } from './i18n.js';
 import { closeButton } from './layers.js';
@@ -52,7 +52,7 @@ export function openStaging(app) {
             h(
               'div',
               { class: 'empty' },
-              h('div', null, icon('inbox', 36)),
+              h('div', { class: 'empty__icon' }, assetIcon('empty-staging', 56)),
               h('p', null, t('staging.empty')),
               h('p', { class: 'faint', style: { fontSize: '14px' } }, t('staging.emptyHint')),
             ),

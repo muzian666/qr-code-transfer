@@ -12,7 +12,7 @@
 import { CHECK_CODE_CHARS } from '../protocol/checkcode.js';
 import { KIND } from '../protocol/message.js';
 import { downloadBytes } from './download.js';
-import { armedButton, button, clear, h, icon } from './dom.js';
+import { armedButton, assetIcon, button, clear, h, icon } from './dom.js';
 import { fingerprintParts, formatBytes, formatClock, formatHash } from './format.js';
 import { t } from './i18n.js';
 import { createTextSecret } from './text-secret.js';
@@ -100,7 +100,7 @@ export function createItemCard(app, entryId) {
     const head = h(
       'div',
       { class: 'item__head' },
-      h('div', { class: 'item__icon' }, icon(isFile ? 'file' : 'type', 22)),
+      h('div', { class: 'item__icon' }, assetIcon(isFile ? 'item-file' : 'item-text', 24)),
       h(
         'div',
         null,

@@ -22,7 +22,7 @@ import { MAX_PLAINTEXT_BYTES } from '../../protocol/receiver.js';
 import { SenderSession } from '../../protocol/sender.js';
 import { CapacityError, MIN_CHUNK_BYTES, frameCapacity, planTransfer, presetById } from '../../qr/capacity.js';
 import { bytesToHex, utf8Encode, wipe } from '../../util/bytes.js';
-import { button, clear, h, icon, setText } from '../dom.js';
+import { assetIcon, button, clear, h, icon, setText } from '../dom.js';
 import { formatBytes, formatDuration } from '../format.js';
 import { t } from '../i18n.js';
 import { ECC_OPTIONS, INTERVAL_OPTIONS, PROTECTION_OPTIONS, SIZE_OPTIONS, optionSelect } from '../options.js';
@@ -72,7 +72,7 @@ export function createSendView(app, params = {}) {
   const dropzone = h(
     'div',
     { class: 'dropzone', role: 'button', tabindex: '0', 'aria-label': t('send.dropzone.aria') },
-    icon('file', 28),
+    h('span', { class: 'dropzone__icon' }, assetIcon('dropzone-file', 48)),
     h('strong', null, t('send.dropzone.title')),
     h('span', { class: 'field__hint' }, t('send.dropzone.hint', { max: formatBytes(MAX_PLAINTEXT_BYTES) })),
   );
@@ -89,7 +89,7 @@ export function createSendView(app, params = {}) {
     ? h(
         'div',
         { class: 'file-summary' },
-        h('div', { class: 'item__icon' }, icon(relayEntry.kind === KIND.FILE ? 'file' : 'type', 22)),
+        h('div', { class: 'item__icon' }, assetIcon(relayEntry.kind === KIND.FILE ? 'item-file' : 'item-text', 24)),
         h(
           'div',
           null,
@@ -227,7 +227,7 @@ export function createSendView(app, params = {}) {
     if (!picked) return;
     fileSummary.hidden = false;
     fileSummary.append(
-      h('div', { class: 'item__icon' }, icon('file', 22)),
+      h('div', { class: 'item__icon' }, assetIcon('item-file', 24)),
       h(
         'div',
         { class: 'stack', style: { gap: '4px' } },

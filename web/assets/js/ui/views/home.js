@@ -1,13 +1,13 @@
 /** The start screen: choose to send or to receive. */
 
-import { button, h, icon } from '../dom.js';
+import { assetIcon, button, h, icon } from '../dom.js';
 import { t } from '../i18n.js';
 
 function choice({ iconName, title, text, onClick }) {
   const el = h(
     'button',
     { class: 'choice', type: 'button', onClick },
-    h('span', { class: 'choice__icon' }, icon(iconName, 26)),
+    h('span', { class: 'choice__icon' }, assetIcon(iconName, 38)),
     h('span', { class: 'choice__title' }, title),
     h('span', { class: 'choice__text' }, text),
     h('span', { class: 'choice__more' }, t('home.choiceMore'), icon('arrow-right', 16)),
@@ -23,9 +23,9 @@ const STEPS = [
 ];
 
 const ASSURANCES = [
-  ['lock', 'home.assure.1.title', 'home.assure.1.text'],
-  ['shield-check', 'home.assure.2.title', 'home.assure.2.text'],
-  ['hash', 'home.assure.3.title', 'home.assure.3.text'],
+  ['assure-encrypt', 'home.assure.1.title', 'home.assure.1.text'],
+  ['assure-memory', 'home.assure.2.title', 'home.assure.2.text'],
+  ['assure-verify', 'home.assure.3.title', 'home.assure.3.text'],
 ];
 
 /** @param {import('../app.js').App} app */
@@ -58,13 +58,13 @@ export function createHomeView(app) {
       'div',
       { class: 'choice-grid' },
       choice({
-        iconName: 'send',
+        iconName: 'send-qr',
         title: t('home.send.title'),
         text: t('home.send.text'),
         onClick: () => app.navigate('send'),
       }),
       choice({
-        iconName: 'scan',
+        iconName: 'receive-qr',
         title: t('home.receive.title'),
         text: t('home.receive.text'),
         onClick: () => app.navigate('receive'),
@@ -88,7 +88,13 @@ export function createHomeView(app) {
         'div',
         { class: 'assurances' },
         ASSURANCES.map(([iconName, titleKey, textKey]) =>
-          h('div', { class: 'assurance' }, icon(iconName, 22), h('strong', null, t(titleKey)), t(textKey)),
+          h(
+            'div',
+            { class: 'assurance' },
+            h('span', { class: 'assurance__icon' }, assetIcon(iconName, 32)),
+            h('strong', null, t(titleKey)),
+            t(textKey),
+          ),
         ),
       ),
     ),
